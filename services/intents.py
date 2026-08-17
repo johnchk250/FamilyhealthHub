@@ -8,6 +8,7 @@ stay visible as active tasks.  This module is conservative about automatic
 completion and never deletes an action.
 """
 
+import json
 import re
 import sqlite3
 import unicodedata
@@ -182,21 +183,81 @@ def infer_action_intent(title: str | None, action_type: str | None = None) -> tu
     return kind, key, confidence
 
 
-def action_reference_date(c: sqlite3.Connection, action: dict) -> str | None:
-    for key in ("order_date",):
-        value = str(action.get(key) or "").strip()[:10]
-        if value:
-            return value
+def action_anchor_date(c: sqlite3.Connection, action: dict) -> str | None:
+    """Return the date that establishes when an action's intent began.
+
+    A due date is deliberately not an anchor: for a scheduled action it is the
+    planned completion date, while ``order_date``/the source document date is
+    the date from which a later care intent follows.
+    """
+    value = str(action.get("order_date") or "").strip()[:10]
+    if value:
+        return value
     source_id = action.get("source_document_id")
     if source_id:
         row = c.execute("SELECT date FROM documents WHERE id=?", (source_id,)).fetchone()
         if row and row[0]:
             return str(row[0])[:10]
+    return None
+
+
+def action_reference_date(c: sqlite3.Connection, action: dict) -> str | None:
+    """Return the best conservative lower bound for evidence chronology."""
+    anchor = action_anchor_date(c, action)
+    if anchor:
+        return anchor
     for key in ("due_date", "created_at"):
         value = str(action.get(key) or "").strip()[:10]
         if value:
             return value
     return None
+
+
+def action_evidence_is_valid(
+    c: sqlite3.Connection,
+    action: dict,
+    *,
+    evidence_type: str,
+    evidence_id: int,
+    evidence_date: str | None,
+) -> bool:
+    """Guard automatic completion against stale, same-cycle, or early evidence.
+
+    ``scheduled`` and ``deferred`` actions represent a planned future cycle, so
+    evidence before their due date cannot satisfy them.  Follow-up visits must
+    also be strictly later than the source/order date; the initiating visit is
+    not the follow-up itself.  This check is shared by all auto-reconciliation
+    paths and is repeated by ``auto_satisfy_action`` as a final safety boundary.
+    """
+    if not evidence_date:
+        return True
+    evidence_day = str(evidence_date).strip()[:10]
+    if not evidence_day:
+        return True
+
+    # An action that was reopened must not be re-closed by the exact evidence
+    # that previously satisfied it, even if a legacy row retained stale fields.
+    if str(action.get("satisfied_by_type") or "") == str(evidence_type or ""):
+        try:
+            if int(action.get("satisfied_by_id")) == int(evidence_id):
+                return False
+        except (TypeError, ValueError):
+            pass
+
+    reference = action_reference_date(c, action)
+    if reference and evidence_day < reference[:10]:
+        return False
+
+    status = str(action.get("status") or "").strip().lower()
+    due_date = str(action.get("due_date") or "").strip()[:10]
+    if status in {"scheduled", "deferred"} and due_date and evidence_day < due_date:
+        return False
+
+    kind = action.get("intent_kind") or infer_action_intent(action.get("title"), action.get("action_type"))[0]
+    anchor = action_anchor_date(c, action)
+    if evidence_type == "visit" and kind == "followup" and anchor and evidence_day <= anchor[:10]:
+        return False
+    return True
 
 
 def _days_between(a: str | None, b: str | None) -> int | None:
@@ -455,6 +516,10 @@ def auto_satisfy_action(c: sqlite3.Connection, action: dict, *, evidence_type: s
                           actor: str = "system_reconcile") -> bool:
     if action.get("status") not in ACTIVE_ACTION_STATUSES or action.get("recurrence"):
         return False
+    if not action_evidence_is_valid(
+        c, action, evidence_type=evidence_type, evidence_id=evidence_id, evidence_date=evidence_date,
+    ):
+        return False
     occurred = f"{evidence_date[:10]}T12:00:00" if evidence_date else datetime.now().isoformat(timespec="seconds")
     evidence = f"Automatically satisfied by {evidence_label}."
     cur = c.execute(
@@ -486,6 +551,10 @@ def auto_cancel_action(c: sqlite3.Connection, action: dict, *, evidence_type: st
     here because a cancelled investigation may still require clinical review.
     """
     if action.get("status") not in ACTIVE_ACTION_STATUSES or action.get("recurrence"):
+        return False
+    if not action_evidence_is_valid(
+        c, action, evidence_type=evidence_type, evidence_id=evidence_id, evidence_date=evidence_date,
+    ):
         return False
     occurred = f"{evidence_date[:10]}T12:00:00" if evidence_date else datetime.now().isoformat(timespec="seconds")
     evidence = f"Automatically reconciled with {evidence_label}."
@@ -524,8 +593,9 @@ def reconcile_actions_with_visit(c: sqlite3.Connection, visit_id: int, *, actor:
     evidence_text = " ".join(str(visit.get(k) or "") for k in ("doctor", "specialty", "facility", "reason"))
     evidence_tokens = {t for t in normalize_text(evidence_text).split() if len(t) >= 3}
     for action in actions:
-        ref = action_reference_date(c, action)
-        if ref and visit_date and visit_date < ref:
+        if not action_evidence_is_valid(
+            c, action, evidence_type="visit", evidence_id=visit_id, evidence_date=visit_date or None,
+        ):
             continue
         target = set((action.get("intent_key") or "").partition(":")[2].split())
         score = 0.0
@@ -566,8 +636,9 @@ def reconcile_actions_with_document(c: sqlite3.Connection, document_id: int, *, 
            AND {current_record_clause_for_connection(c, 'action','actions')}""", (pid,)).fetchall()]
     count = 0
     for action in actions:
-        ref = action_reference_date(c, action)
-        if ref and doc_date and doc_date < ref:
+        if not action_evidence_is_valid(
+            c, action, evidence_type="document", evidence_id=document_id, evidence_date=doc_date or None,
+        ):
             continue
         # Never let the source document satisfy a task extracted from itself.
         if action.get("source_document_id") == document_id:
@@ -622,7 +693,9 @@ def reconcile_actions_with_medication(
     ).fetchall()]
     count = 0
     for action in actions:
-        if action_reference_date(c, action) and event_date and event_date < str(action_reference_date(c, action))[:10]:
+        if not action_evidence_is_valid(
+            c, action, evidence_type="medication", evidence_id=medication_id, evidence_date=event_date or None,
+        ):
             continue
         score = medication_match_score(action.get("title"), med.get("name"))
         if score < 0.99:
@@ -680,6 +753,88 @@ def backfill_action_evidence(c: sqlite3.Connection) -> dict[str, int]:
     for row in documents:
         stats["documents"] += reconcile_actions_with_document(c, int(row[0]), actor="migration_reconcile")
     return stats
+
+
+def repair_invalid_auto_satisfactions(c: sqlite3.Connection) -> dict[str, int]:
+    """Reverse historical auto-completions that fail the chronology guard.
+
+    This is intentionally limited to the latest event for each action being an
+    ``auto_satisfied`` event.  A later user decision or repair therefore wins,
+    and repeated application is idempotent.  The original completion remains
+    in the audit trail; a compensating event restores the pre-completion active
+    status and clears completion-only metadata.
+    """
+    repaired = 0
+    rows = c.execute(
+        """SELECT a.*,e.id event_id,e.from_status evidence_from_status,e.occurred_at evidence_occurred_at,
+                         e.evidence,e.details_json
+             FROM actions a
+             JOIN action_events e ON e.action_id=a.id
+            WHERE a.status='done'
+              AND e.event_type='auto_satisfied'
+              AND e.id=(SELECT MAX(e2.id) FROM action_events e2 WHERE e2.action_id=a.id)"""
+    ).fetchall()
+    for raw in rows:
+        action = dict(raw)
+        try:
+            details = json.loads(action.get("details_json") or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            details = {}
+        evidence_type = str(details.get("evidence_type") or "").strip()
+        evidence_id = details.get("evidence_id")
+        if not evidence_type or evidence_id in (None, ""):
+            continue
+        original_status = str(action.get("evidence_from_status") or "open").strip().lower()
+        if original_status not in ACTIVE_ACTION_STATUSES:
+            original_status = "open"
+        # The current row contains the evidence that completed it; validate the
+        # historical event itself, not that same completion marker.
+        candidate = {
+            **action,
+            "status": original_status,
+            "satisfied_by_type": None,
+            "satisfied_by_id": None,
+        }
+        if action_evidence_is_valid(
+            c,
+            candidate,
+            evidence_type=evidence_type,
+            evidence_id=int(evidence_id),
+            evidence_date=action.get("evidence_occurred_at"),
+        ):
+            continue
+
+        now = datetime.now().isoformat(timespec="seconds")
+        evidence = action.get("evidence") or f"Automatic completion event #{action['event_id']}"
+        cur = c.execute(
+            """UPDATE actions SET status=?,completed_at=NULL,resolved_at=NULL,
+                      completion_evidence=NULL,outcome_reason=NULL,
+                      satisfied_by_type=NULL,satisfied_by_id=NULL,match_confidence=NULL,
+                      attention_state='active',
+                      attention_reason='Automatic completion was reversed because its evidence was not later than the scheduled intent.'
+                 WHERE id=? AND status='done'""",
+            (original_status, action["id"]),
+        )
+        if cur.rowcount:
+            record_action_event(
+                c,
+                int(action["id"]),
+                "auto_satisfaction_reversed",
+                action,
+                original_status,
+                reason="Historical automatic completion failed the current chronology guard.",
+                evidence=evidence,
+                new_due_date=action.get("due_date"),
+                occurred_at=now,
+                details={
+                    "reversed_event_id": int(action["event_id"]),
+                    "evidence_type": evidence_type,
+                    "evidence_id": int(evidence_id),
+                    "restored_status": original_status,
+                },
+            )
+            repaired += 1
+    return {"repaired": repaired}
 
 
 def _merge_duplicate_group(c: sqlite3.Connection, group: list[dict]) -> int:

@@ -17,6 +17,8 @@ Family Health Hub separates AI interpretation from database mutation. The user c
 - `create` — add a source-supported or explicitly user-confirmed fact.
 - `update` — correct attributes on the same canonical concept.
 - `resolve` — perform a lifecycle outcome with the appropriate domain side effects.
+- `schedule` — create or reschedule an action/follow-up. Relative timing such as
+  `after 2 months` is compiled to a concrete `due_date` by the application.
 - `reclassify` — repair “correct clinical fact, wrong record type” without deleting the original row.
 - `merge` — consolidate duplicate canonical concepts non-destructively.
 - `link` / `unlink` — maintain explicit cross-record relationships.
@@ -24,6 +26,25 @@ Family Health Hub separates AI interpretation from database mutation. The user c
 - `restore` — return a voided record to current state.
 
 The model does not supply SQL. Safe aliases such as `test_name -> name` are normalized from the central Entity Registry; unknown/unsafe fields remain rejected.
+
+Existing records may be addressed by their displayed canonical reference (`TEST-20`,
+`MED-8`, `ACTION-31`, and similar) as well as a numeric ID. The compiler resolves
+and scope-checks those references server-side. An omitted ID is inferred only from
+one unambiguous cited canonical reference; ambiguous targets are never guessed.
+
+`update` is the factual-correction command. It may deliberately correct an
+inaccurate lifecycle status even when the normal state machine would reject that
+edge; this is recorded as a high-risk revision and the old state remains in audit
+history. `resolve` remains strict and is reserved for a new clinical outcome.
+Voided or represented historical rows must go through `restore` before an update.
+
+Scheduling is intentionally a first-class command rather than a raw action
+status edit. If a previous action is terminal, the domain gateway records an
+explicit reopen followed by the new scheduled state. This avoids leaking an
+illegal lifecycle transition when a completed or cancelled follow-up is planned
+again. If a request explicitly asks for a scheduled follow-up and the model
+omits that consequence, the change compiler adds a reviewable schedule
+operation to the same coherent plan for a single selected person.
 
 ## Domain safety
 
@@ -63,7 +84,7 @@ For example, a prescription can remain evidence that GeneXpert was ordered while
 
 ## Stale-plan protection
 
-Update/resolve operations use relevant-field preconditions instead of invalidating a plan for every unrelated background metadata change. High-risk structural operations such as reclassification/merge remain strict. If a relevant current value changes, the plan becomes stale and applies nothing.
+Update/resolve operations use relevant-field preconditions instead of invalidating a plan for every unrelated background metadata change. High-risk structural operations such as reclassification/merge remain strict. If a relevant current value changes, the plan becomes stale and applies nothing. If a domain precondition fails during the transaction, the transaction is rolled back and the proposal is marked stale with a user-safe retry message instead of leaking a raw lifecycle/database exception.
 
 ## Approval boundary
 

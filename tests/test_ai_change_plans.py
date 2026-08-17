@@ -11,6 +11,8 @@ from services.ai_change_plans import (
     create_change_plan,
     get_change_plan,
 )
+from services.relative_dates import resolve_relative_date
+from services.clinical_state import schedule_action
 
 
 class AIChangePlanTests(unittest.TestCase):
@@ -313,6 +315,133 @@ class AIChangePlanTests(unittest.TestCase):
         rows = self.c.execute("SELECT status,corrected_assertion FROM clinical_corrections ORDER BY id").fetchall()
         self.assertEqual([r[0] for r in rows], ["superseded", "active"])
         self.assertEqual(rows[-1][1], "No confirmed hypertension diagnosis")
+
+    def test_schedule_reopens_terminal_action_and_resolves_relative_timing(self):
+        self.c.execute(
+            "INSERT INTO actions(id,person_id,title,status) VALUES(31,1,'Previous cardiology follow-up','done')"
+        )
+        self.c.commit()
+        model = {
+            "response_type": "change_plan", "summary": "Schedule the next follow-up",
+            "risk_level": "medium", "warnings": [], "operations": [{
+                "operation": "reschedule", "entity_type": "action", "entity_id": 31,
+                "changes": {"due_date": "after two months"},
+                "reason": "A new follow-up is planned after two months.",
+                "source_refs": [], "risk_level": "medium",
+            }],
+        }
+        plan = create_change_plan(
+            self.c, session_id=None, request="reschedule the follow-up after two months",
+            person_ids=[1], model_plan=model, available_refs=[],
+        )
+        self.assertEqual(plan["operations"][0]["operation"], "schedule")
+        self.assertEqual(plan["operations"][0]["changes"]["status"], "scheduled")
+        self.assertEqual(plan["operations"][0]["changes"]["due_date"], resolve_relative_date("after two months"))
+
+        result = apply_change_plan(self.c, plan["id"])
+        self.assertEqual(result["status"], "applied")
+        action = self.c.execute("SELECT status,due_date FROM actions WHERE id=31").fetchone()
+        self.assertEqual(tuple(action), ("scheduled", resolve_relative_date("after two months")))
+        events = [row[0] for row in self.c.execute("SELECT event_type FROM action_events WHERE action_id=31").fetchall()]
+        self.assertIn("reopen", events)
+        self.assertIn("status_changed", events)
+
+    def test_schedule_clears_all_prior_completion_metadata(self):
+        self.c.execute(
+            """INSERT INTO actions(id,person_id,title,status,due_date,completion_evidence,outcome_reason,
+                      resolved_at,completed_at,satisfied_by_type,satisfied_by_id,match_confidence,attention_state)
+               VALUES(33,1,'Previous follow-up','done','2026-06-01','old evidence','old outcome',
+                      '2026-06-01T12:00:00','2026-06-01T12:00:00','visit',22,0.98,'background')"""
+        )
+        updated = schedule_action(
+            self.c, 33, {'due_date':'2026-08-01'}, actor='test', reason='Schedule a new follow-up cycle'
+        )
+        self.assertEqual(updated['status'], 'scheduled')
+        self.assertEqual(updated['due_date'], '2026-08-01')
+        for field in ('completion_evidence','outcome_reason','resolved_at','completed_at','satisfied_by_type','satisfied_by_id','match_confidence'):
+            self.assertIsNone(updated[field], field)
+        self.assertEqual(updated['attention_state'], 'active')
+
+    def test_explicit_schedule_is_added_to_one_coherent_plan_when_model_omits_it(self):
+        model = self.update_model("condition", 10, {"notes": "Updated from the user's correction"})
+        plan = create_change_plan(
+            self.c,
+            session_id=None,
+            request="Update the record and also create a scheduled follow-up after 2 months.",
+            person_ids=[1], model_plan=model, available_refs=[],
+        )
+        self.assertEqual([op["operation"] for op in plan["operations"]], ["update", "schedule"])
+        scheduled = plan["operations"][1]
+        self.assertEqual(scheduled["entity_type"], "action")
+        self.assertEqual(scheduled["changes"]["status"], "scheduled")
+        self.assertEqual(scheduled["changes"]["due_date"], resolve_relative_date("after 2 months"))
+
+        result = apply_change_plan(self.c, plan["id"])
+        self.assertEqual(result["status"], "applied")
+        action = self.c.execute(
+            "SELECT status,due_date,action_type FROM actions WHERE title='Next follow-up'"
+        ).fetchone()
+        self.assertEqual(tuple(action), ("scheduled", resolve_relative_date("after 2 months"), "followup"))
+
+    def test_lifecycle_validation_is_reported_as_a_change_plan_error(self):
+        self.c.execute("INSERT INTO actions(id,person_id,title,status) VALUES(32,1,'Completed review','done')")
+        self.c.commit()
+        model = self.update_model("action", 32, {"status": "cancelled"})
+        model["operations"][0]["operation"] = "resolve"
+        with self.assertRaises(ChangePlanValidationError) as ctx:
+            create_change_plan(self.c, session_id=None, request="cancel the completed review", person_ids=[1], model_plan=model, available_refs=[])
+        self.assertIn("Operation 1", str(ctx.exception))
+
+    def test_update_status_correction_is_explicitly_gated_and_audited(self):
+        model = self.update_model("test", 20, {"status": "ordered"}, risk="high")
+        plan = create_change_plan(
+            self.c, session_id=None, request="Correct the CBC: it was not completed; it is still only ordered.",
+            person_ids=[1], model_plan=model, available_refs=[],
+        )
+        self.assertEqual(plan["status"], "proposed")
+        self.assertEqual(plan["risk_level"], "high")
+        self.assertTrue(any("status is being corrected" in warning for warning in plan["warnings"]))
+
+        result = apply_change_plan(self.c, plan["id"])
+        self.assertEqual(result["status"], "applied")
+        current = self.c.execute("SELECT status,completed_date,cancelled_date FROM tests WHERE id=20").fetchone()
+        self.assertEqual(tuple(current), ("ordered", None, None))
+        revision = self.c.execute(
+            "SELECT before_json,after_json FROM record_revisions WHERE entity_type='test' AND entity_id=20 ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        self.assertIn('"status": "completed"', revision[0])
+        self.assertIn('"status": "ordered"', revision[1])
+
+    def test_existing_canonical_reference_can_bind_an_update_without_numeric_id(self):
+        model = self.update_model("test", None, {"result_value": "4.4"}, refs=["TEST-20"])
+        model["operations"][0]["entity_ref"] = "TEST-20"
+        model["operations"][0].pop("entity_id", None)
+        plan = create_change_plan(
+            self.c, session_id=None, request="Correct the CBC result", person_ids=[1],
+            model_plan=model, available_refs=["TEST-20"],
+        )
+        self.assertEqual(plan["operations"][0]["entity_id"], 20)
+        self.assertEqual(apply_change_plan(self.c, plan["id"])["status"], "applied")
+        self.assertEqual(self.c.execute("SELECT result_value FROM tests WHERE id=20").fetchone()[0], "4.4")
+
+    def test_single_entity_source_reference_can_bind_an_omitted_target(self):
+        model = self.update_model("test", None, {"result_value": "4.5"}, refs=["TEST-20"])
+        model["operations"][0].pop("entity_id", None)
+        plan = create_change_plan(
+            self.c, session_id=None, request="Correct the CBC result", person_ids=[1],
+            model_plan=model, available_refs=["TEST-20"],
+        )
+        self.assertEqual(plan["operations"][0]["entity_id"], 20)
+
+    def test_voided_record_requires_restore_before_update(self):
+        self.c.execute(
+            "INSERT INTO record_states(entity_type,entity_id,state,reason,actor) VALUES('test',20,'voided','bad row','user')"
+        )
+        self.c.commit()
+        model = self.update_model("test", 20, {"result_value": "4.6"})
+        with self.assertRaises(ChangePlanValidationError) as ctx:
+            create_change_plan(self.c, session_id=None, request="fix the voided CBC", person_ids=[1], model_plan=model, available_refs=[])
+        self.assertIn("restore", str(ctx.exception))
 
 
 if __name__ == "__main__":

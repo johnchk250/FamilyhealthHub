@@ -8,6 +8,7 @@ import re
 import sqlite3
 import unicodedata
 import zipfile
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -29,11 +30,20 @@ from services.clinical_state import create_entity, reconcile_person_state
 from services.entity_registry import SEMANTIC_ENTITY_MAP, canonical_entity_for_semantic
 
 
-def db() -> sqlite3.Connection:
-    c = sqlite3.connect(DB_PATH)
-    c.row_factory = sqlite3.Row
-    c.execute("PRAGMA foreign_keys=ON")
-    return c
+@contextmanager
+def db():
+    """Yield a pipeline connection and always release its SQLite handle."""
+    connection = sqlite3.connect(DB_PATH)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys=ON")
+    try:
+        yield connection
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
 
 
 def _document_path(doc: sqlite3.Row) -> Path:

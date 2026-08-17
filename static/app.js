@@ -1144,9 +1144,9 @@ function copyLastAI(){const d=state.lastAI;if(!d||!d.text)return toast('No respo
 function changePlanValue(value,field=''){if(value===null||value===undefined||value==='')return '—';if(field==='person_id'){const p=state.people.find(x=>Number(x.id)===Number(value));return p?`${esc(p.name)} (#${esc(value)})`:`Person #${esc(value)}`}if(typeof value==='object')return esc(JSON.stringify(value));return esc(String(value))}
 function changePlanHTML(plan){
   const p=plan||{},ops=Array.isArray(p.operations)?p.operations:[],status=String(p.status||'proposed'),risk=String(p.risk_level||'medium'),statusText=status.replaceAll('_',' '),warnings=Array.isArray(p.warnings)?p.warnings:[];
-  const opLabel={create:'Add record',update:'Correct record',resolve:'Resolve lifecycle',reclassify:'Correct record type',merge:'Merge duplicates',link:'Link records',unlink:'Unlink records',void:'Remove erroneous record',restore:'Restore historical record',assert_correction:'Preserve clinical correction'};
+  const opLabel={create:'Add record',update:'Correct record',resolve:'Resolve lifecycle',schedule:'Schedule follow-up',reclassify:'Correct record type',merge:'Merge duplicates',link:'Link records',unlink:'Unlink records',void:'Remove erroneous record',restore:'Restore historical record',assert_correction:'Preserve clinical correction'};
   const cards=ops.map((op,i)=>{
-    const changes=op.changes||{},kind=String(op.operation||'update'),isCreate=kind==='create',isMerge=kind==='merge',isReclassify=kind==='reclassify',isCorrection=kind==='assert_correction',isRelation=kind==='link'||kind==='unlink',opRisk=String(op.risk_level||'medium');
+    const changes=op.changes||{},kind=String(op.operation||'update'),isCreate=kind==='create',isSchedule=kind==='schedule',isMerge=kind==='merge',isReclassify=kind==='reclassify',isCorrection=kind==='assert_correction',isRelation=kind==='link'||kind==='unlink',opRisk=String(op.risk_level||'medium');
     let before=isMerge?(op.before?.target||{}):(isReclassify||isCorrection?{}:(isCreate?{}:(op.before||{}))),after=isMerge?(op.after?.target||op.after||{}):(isReclassify?(op.after?.target||{}):(op.after||{}));
     const fields=Object.keys(changes).filter(f=>f!=='_provenance');
     let headline=`${opLabel[kind]||kind}: ${op.entity_type}${op.entity_id?` #${op.entity_id}`:''}`;
@@ -1159,8 +1159,9 @@ function changePlanHTML(plan){
       headline=`${kind==='link'?'Link':'Unlink'} ${src} ${op.relation_type||'related to'} ${dst}`;
     }
     let diff='';
-    if(fields.length){diff=`<div class="change-diff-wrap table-shell"><table class="change-diff-table"><thead><tr><th>Field</th><th>${isCreate||isReclassify||isCorrection?'Current / source':'Before'}</th><th>After</th></tr></thead><tbody>${fields.map(f=>`<tr><td><b>${esc(f.replaceAll('_',' '))}</b></td><td class="diff-before">${changePlanValue(before[f],f)}</td><td class="diff-after">${changePlanValue(after[f]??changes[f],f)}</td></tr>`).join('')}</tbody></table></div>`}
-    else if(isCreate)diff='<div class="small muted">A missing canonical fact will be added after approval.</div>';
+     if(fields.length){diff=`<div class="change-diff-wrap table-shell"><table class="change-diff-table"><thead><tr><th>Field</th><th>${isCreate||isSchedule||isReclassify||isCorrection?'Current / source':'Before'}</th><th>After</th></tr></thead><tbody>${fields.map(f=>`<tr><td><b>${esc(f.replaceAll('_',' '))}</b></td><td class="diff-before">${changePlanValue(before[f],f)}</td><td class="diff-after">${changePlanValue(after[f]??changes[f],f)}</td></tr>`).join('')}</tbody></table></div>`}
+     else if(isCreate)diff='<div class="small muted">A missing canonical fact will be added after approval.</div>';
+     else if(isSchedule)diff='<div class="small muted">The follow-up schedule will be applied through the action lifecycle and audited after approval.</div>';
     else if(isCorrection)diff='<div class="small muted">This preserves the approved interpretation correction for future AI summaries without rewriting the original document.</div>';
     else if(isMerge)diff='<div class="small muted">The source history is preserved in revisions/relationships while the duplicate canonical row is absorbed.</div>';
     else if(isReclassify)diff='<div class="small muted">The original representation stays auditable and will point to the correct canonical record.</div>';

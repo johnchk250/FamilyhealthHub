@@ -14,7 +14,7 @@ import sqlite3
 from datetime import datetime
 from typing import Any
 
-from lifecycle import ACTION, CONDITION, MEDICATION, TEST, ACTIVE_ACTION_STATUSES
+from lifecycle import ACTION, CONDITION, MEDICATION, TEST, ACTIVE_ACTION_STATUSES, LifecycleError
 from services.entity_registry import ENTITY_TABLES, get_entity_spec
 from services.records import (
     find_exact_condition, find_exact_medication, find_condition_concept, find_medication_course,
@@ -362,16 +362,31 @@ def create_entity(
     return {"entity_type": entity_type, "entity_id": eid, "created": True, "record": record}
 
 
-def _validate_and_prepare_status(entity_type: str, old: dict, changes: dict) -> dict:
+def _validate_and_prepare_status(
+    entity_type: str,
+    old: dict,
+    changes: dict,
+    *,
+    allow_status_correction: bool = False,
+) -> tuple[dict, bool]:
     spec = get_entity_spec(entity_type)
     changes = dict(changes)
     if "status" not in changes or not spec.lifecycle:
-        return changes
+        return changes, False
     current = spec.lifecycle.normalize(old.get("status") or "")
     target = spec.lifecycle.normalize(changes.get("status"))
-    spec.lifecycle.validate_transition(current, target)
+    corrected = False
+    try:
+        spec.lifecycle.validate_transition(current, target)
+    except LifecycleError:
+        if not allow_status_correction:
+            raise
+        # A factual correction is different from a new clinical outcome.  The
+        # caller must opt into this path explicitly; the normal lifecycle
+        # command remains strict so accidental outcome rewrites are rejected.
+        corrected = True
     changes["status"] = target
-    return changes
+    return changes, corrected
 
 
 def update_entity(
@@ -384,15 +399,22 @@ def update_entity(
     reason: str = "Canonical record updated",
     source_refs: list[str] | None = None,
     occurred_at: str | None = None,
+    allow_status_correction: bool = False,
 ) -> dict:
     spec = get_entity_spec(entity_type)
     old = _row(c, entity_type, entity_id)
     if not old:
         raise ValueError(f"{entity_type} record #{entity_id} not found")
-    changes = {k: v for k, v in dict(changes or {}).items() if k in spec.editable_fields}
+    incoming = dict(changes or {})
+    unsupported = sorted(set(incoming) - spec.editable_fields)
+    if unsupported:
+        raise ValueError(f"Unsupported clinical field(s) for {entity_type}: {', '.join(unsupported)}")
+    changes = incoming
     if not changes:
         raise ValueError("No supported clinical fields were supplied")
-    changes = _validate_and_prepare_status(entity_type, old, changes)
+    changes, status_corrected = _validate_and_prepare_status(
+        entity_type, old, changes, allow_status_correction=allow_status_correction,
+    )
 
     # Normalize scalar blanks to NULL but preserve numeric values.
     clean: dict[str, Any] = {}
@@ -426,7 +448,48 @@ def update_entity(
             if explicit:
                 changes[date_field] = explicit
 
+        # Keep the row's lifecycle dates coherent after an explicit factual
+        # correction (for example completed -> ordered).  The old values are
+        # still preserved in record_revisions; they must not remain attached to
+        # the corrected current state as contradictory evidence.
+        incompatible_dates = {
+            "ordered": ("scheduled_date", "sample_collected_date", "completed_date", "cancelled_date"),
+            "scheduled": ("sample_collected_date", "completed_date", "cancelled_date"),
+            "sample_collected": ("completed_date", "cancelled_date"),
+            "completed": ("cancelled_date",),
+            "cancelled": ("completed_date",),
+        }.get(str(target_status), ())
+        for field in incompatible_dates:
+            if field not in changes and old.get(field) not in (None, ""):
+                changes[field] = None
+
+    if entity_type == "medication" and target_status != old_status:
+        # An active/on-hold correction must not retain a terminal course end
+        # date.  Terminal corrections never invent an end date.
+        if target_status in MEDICATION.active and "end_date" not in changes and old.get("end_date") not in (None, ""):
+            changes["end_date"] = None
+
     columns = {r[1] for r in c.execute(f"PRAGMA table_info({spec.table})").fetchall()}
+
+    if entity_type == "action" and target_status in ACTION.active:
+        # Completion metadata belongs only to a terminal outcome.  In
+        # particular, reopening a falsely auto-satisfied task must remove the
+        # old evidence text as well as the status/timestamps/satisfaction IDs.
+        for field in (
+            "completion_evidence", "outcome_reason", "resolved_at", "completed_at",
+            "satisfied_by_type", "satisfied_by_id",
+        ):
+            if field in columns:
+                clean[field] = None
+        if old.get("satisfied_by_type") or old.get("satisfied_by_id"):
+            if "match_confidence" in columns:
+                clean["match_confidence"] = None
+
+    if entity_type == "action" and status_corrected and target_status != "done" and "completion_evidence" in columns:
+        # A correction away from done is not allowed to retain completion proof
+        # from the old, incorrect terminal state.
+        clean["completion_evidence"] = None
+
     write_changes = {k: v for k, v in changes.items() if k in columns}
     assigns = [f"{k}=?" for k in write_changes]
     params = list(write_changes.values())
@@ -437,6 +500,15 @@ def update_entity(
                 assigns.append("resolved_at=?"); params.append(now)
             if target_status == "done" and "completed_at" in columns:
                 assigns.append("completed_at=?"); params.append(now)
+            elif status_corrected and "completed_at" in columns:
+                # A correction away from done must not leave a completion
+                # timestamp attached to the newly cancelled/declined state.
+                assigns.append("completed_at=NULL")
+            if status_corrected and target_status != "done":
+                if "satisfied_by_type" in columns:
+                    assigns.append("satisfied_by_type=NULL")
+                if "satisfied_by_id" in columns:
+                    assigns.append("satisfied_by_id=NULL")
             if "attention_state" in columns:
                 assigns.append("attention_state='background'")
             if "attention_reason" in columns:
@@ -452,6 +524,9 @@ def update_entity(
                 assigns.append("satisfied_by_id=NULL")
             if "attention_state" in columns:
                 assigns.append("attention_state='active'")
+            if "attention_reason" in columns:
+                assigns.append("attention_reason=?")
+                params.append("Scheduled task." if target_status == "scheduled" else "Active task.")
 
     if not assigns:
         raise ValueError("The requested update does not change a supported field")
@@ -467,7 +542,9 @@ def update_entity(
             current = _row(c, "action", entity_id) or {}
             # Preserve the task audit vocabulary used by the UI/export while
             # keeping all writes centralized in this gateway.
-            if target_status == "open" and old_status in ACTION.terminal:
+            if status_corrected:
+                event_type = "status_corrected"
+            elif target_status == "open" and old_status in ACTION.terminal:
                 event_type = "reopen"
             elif target_status in {"done", "cancelled", "declined", "deferred", "superseded"}:
                 event_type = str(target_status)
@@ -502,6 +579,59 @@ def update_entity(
             evidence_date=changes.get("end_date") or changes.get("start_date") or occurred_at, actor=actor,
         )
     return new
+
+
+def schedule_action(
+    c: sqlite3.Connection,
+    action_id: int,
+    changes: dict | None = None,
+    *,
+    actor: str = "user",
+    reason: str = "Follow-up action scheduled",
+    source_refs: list[str] | None = None,
+) -> dict:
+    """Schedule an action through one lifecycle-aware domain command.
+
+    Scheduling is a distinct intent from an arbitrary status edit.  A prior
+    completed/cancelled/deferred action may legitimately become current again
+    when a new appointment or follow-up is planned.  The generic lifecycle
+    transition graph intentionally remains strict, so this command performs
+    the explicit reopen-then-schedule workflow and keeps both transitions in
+    the audit trail.
+    """
+    old = _row(c, "action", action_id)
+    if not old:
+        raise ValueError(f"action record #{action_id} not found")
+
+    requested = dict(changes or {})
+    requested.pop("status", None)
+    if not requested and old.get("status") == "scheduled":
+        raise ValueError("The action is already scheduled and no new schedule was supplied")
+
+    if old.get("status") in ACTION.terminal:
+        # The intermediate open state is intentional: it is the only supported
+        # generic transition out of a terminal action, and the following call
+        # records the new scheduled state with the normal action event logic.
+        update_entity(
+            c,
+            "action",
+            action_id,
+            {**requested, "status": "open"},
+            actor=actor,
+            reason=f"{reason} (reopened for a new schedule)",
+            source_refs=source_refs,
+        )
+        requested = {}
+
+    return update_entity(
+        c,
+        "action",
+        action_id,
+        {**requested, "status": "scheduled"},
+        actor=actor,
+        reason=reason,
+        source_refs=source_refs,
+    )
 
 
 def resolve_entity(
@@ -572,6 +702,9 @@ def reclassify_entity(
         target_id = int(result["entity_id"])
         target = result.get("record") or _row(c, target_type, target_id) or {}
         created = bool(result.get("created"))
+
+    if source.get("person_id") and target.get("person_id") and int(source["person_id"]) != int(target["person_id"]):
+        raise ValueError("A reclassified clinical record must remain with the same person")
 
     add_relation(
         c, source_type, source_id, "represented_by", target_type, int(target_id),
@@ -676,6 +809,12 @@ def link_entities(
     reason: str | None = None,
     unlink: bool = False,
 ) -> dict:
+    source = _row(c, source_type, source_id)
+    target = _row(c, target_type, target_id)
+    if not source or not target:
+        raise ValueError("Both records must exist before they can be related")
+    if source.get("person_id") and target.get("person_id") and int(source["person_id"]) != int(target["person_id"]):
+        raise ValueError("Related clinical records must belong to the same person")
     if unlink:
         count = remove_relation(c, source_type, source_id, relation_type, target_type, target_id)
         if source_type == "action" and target_type == "test" and relation_type in {"result_of", "satisfies", "related_to"}:

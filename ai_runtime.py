@@ -750,6 +750,36 @@ ws ::= | " " | "\n"{1,2} [ \t]{0,20}
 '''
 
 
+def _chat_text_value(value: object) -> str:
+    """Extract visible text from the response shapes used by chat gateways."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(_chat_text_value(item) for item in value)
+    if isinstance(value, dict):
+        for key in ("text", "output_text", "content"):
+            text = _chat_text_value(value.get(key))
+            if text:
+                return text
+    return ""
+
+
+def _chat_choice_text(choice: dict) -> tuple[dict, str]:
+    """Return the assistant message and visible final text from one choice."""
+    message = choice.get("message") or {}
+    text = _chat_text_value(message.get("content"))
+    if not text:
+        text = _chat_text_value(message.get("output_text"))
+    if not text:
+        text = _chat_text_value(choice.get("text"))
+    # Gemini-compatible gateways sometimes put the final text in this extension
+    # while leaving message.content null when JSON response formatting is used.
+    if not text and isinstance(message.get("extra_content"), dict):
+        google_extra = message["extra_content"].get("google") or {}
+        text = _chat_text_value(google_extra.get("content"))
+    return message, text.strip()
+
+
 def openai_chat_result(
     base_url: str,
     model: str,
@@ -819,8 +849,12 @@ def openai_chat_result(
     if grammar and is_local:
         payload["grammar"] = grammar
     elif grammar or json_mode:
+        # Gemini's OpenAI-compatible endpoint supports JSON mode but not the
+        # provider-agnostic nested `schema` extension used by some gateways.
+        # Sending that extension can yield a successful response with a null
+        # message.content instead of a usable JSON answer.
         response_format = {"type": "json_object"}
-        if json_schema:
+        if json_schema and not is_gemini:
             response_format["schema"] = json_schema
         payload["response_format"] = response_format
 
@@ -881,16 +915,32 @@ def openai_chat_result(
     if not choices:
         raise AIError(f"AI server returned no choices: {str(data)[:1000]}")
     choice = choices[0]
-    msg = choice.get("message") or {}
-    content = msg.get("content", "")
-    # Gemini returns thinking traces inside extra_content.google; ignore them.
-    if not content and isinstance(msg.get("extra_content"), dict):
-        google_extra = msg["extra_content"].get("google") or {}
-        content = google_extra.get("content", "")
-    if isinstance(content, list):
-        content = "\n".join(str(x.get("text", "")) if isinstance(x, dict) else str(x) for x in content)
+    msg, content = _chat_choice_text(choice)
+
+    # A few OpenAI-compatible gateways acknowledge JSON mode but return a null
+    # message.content. Retry once without response_format; the prompt still
+    # requires JSON, and this avoids turning a provider quirk into a JSON error.
+    if not content and json_mode and "response_format" in payload:
+        payload.pop("response_format", None)
+        data = send_request()
+        choices = data.get("choices") or []
+        if not choices:
+            raise AIError(f"AI server returned no choices: {str(data)[:1000]}")
+        choice = choices[0]
+        msg, content = _chat_choice_text(choice)
+
+    if not content:
+        finish_reason = choice.get("finish_reason") or "unknown"
+        refusal = _chat_text_value(msg.get("refusal"))
+        detail = f"AI provider returned no final text (finish_reason={finish_reason})"
+        if refusal:
+            detail += f": {refusal[:300]}"
+        else:
+            detail += ". The model may have stopped during reasoning or output generation."
+        raise AIError(detail)
+
     return {
-        "content": str(content).strip(),
+        "content": content,
         "finish_reason": choice.get("finish_reason"),
         "usage": data.get("usage") or {},
     }
@@ -974,6 +1024,8 @@ def test_openai_server(base_url: str, model: str, vision: bool = False, api_key:
 
 
 def extract_json_object(text: str) -> dict:
+    if not isinstance(text, str) or not text.strip():
+        raise AIError("AI provider returned an empty response; no JSON plan was produced.")
     text = text.strip()
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.I)

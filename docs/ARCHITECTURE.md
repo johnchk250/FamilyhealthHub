@@ -104,7 +104,13 @@ Implements the document flow:
 
 ### Gated AI mutation flow (schema v5)
 
-Conversational correction is a two-layer process. The model proposes semantic operations (`create`, `update`, `resolve`, `reclassify`, `merge`, `link`, `unlink`, `void`, `restore`) against retrieved record references. `services/ai_change_plans.py` validates the plan against the Entity Registry, stores inert operations, and on explicit approval compiles them through `services/clinical_state.py` in one transaction. Deterministic reconciliation runs after the approved facts are applied.
+Conversational correction is a two-layer process. The model proposes semantic operations (`create`, `update`, `resolve`, `schedule`, `reclassify`, `merge`, `link`, `unlink`, `void`, `restore`) against retrieved record references. `services/ai_change_plans.py` validates the plan against the Entity Registry, compiles relative action timing into canonical dates, stores inert operations, and on explicit approval compiles them through `services/clinical_state.py` in one transaction. Scheduling is a domain command: a terminal action is explicitly reopened before it is scheduled again. Deterministic reconciliation runs after the approved facts are applied.
+
+Existing endpoints can be expressed with canonical refs as well as IDs. Factual
+status corrections use an explicitly gated `update` path with revision/audit
+history; strict `resolve` transitions remain reserved for actual new outcomes.
+Historical/voided rows require `restore`, and any apply-time incompatibility is
+rolled back and converted into a stale-plan response.
 
 Normal research context shows current clinical state. Mutation context additionally shows revisions, change-level evidence, voided rows, and older representations hidden by `represented_by`, preventing corrective AI from losing sight of preserved history.
 
@@ -184,6 +190,7 @@ Auto-mirror synchronization uses a debounced `threading.Timer`. Managed AI runti
 Implications:
 
 - every request/job should use its own SQLite connection;
+- `app.db()` owns commit/rollback and closes each connection at the context boundary;
 - no extraction job survives process restart;
 - multiple writes can contend on SQLite locks;
 - there is no durable queue or worker supervisor;

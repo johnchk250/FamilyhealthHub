@@ -122,6 +122,9 @@ ENTITY_SPECS: dict[str, EntitySpec] = {
         aliases={
             "action_title": "title", "task_title": "title", "action_status": "status", "task_status": "status",
             "outcome": "outcome_reason", "resolution_reason": "outcome_reason", "evidence": "completion_evidence",
+            "schedule_date": "due_date", "scheduled_date": "due_date", "scheduled_for": "due_date",
+            "followup_date": "due_date", "follow_up_date": "due_date", "planned_date": "due_date",
+            "date": "due_date", "task_type": "action_type", "repeat_rule": "recurrence",
         },
         lifecycle=ACTION,
         system_fields=_COMMON_SYSTEM | frozenset({
@@ -210,5 +213,28 @@ def mutation_schema_text() -> str:
     for key, spec in ENTITY_SPECS.items():
         fields = ", ".join(sorted(spec.editable_fields))
         states = ", ".join(spec.lifecycle.states) if spec.lifecycle else "n/a"
-        lines.append(f"- {key}: editable fields=[{fields}]; valid statuses=[{states}]")
+        aliases = ", ".join(f"{alias}->{field}" for alias, field in sorted(spec.aliases.items())) or "none"
+        required = ", ".join(spec.required_fields)
+        transitions = "n/a"
+        if spec.lifecycle:
+            transitions = "; ".join(
+                f"{source}->{','.join(sorted(targets))}"
+                for source, targets in spec.lifecycle.transitions.items()
+            )
+        lines.append(
+            f"- {key}: editable fields=[{fields}]; required on create=[{required}]; valid statuses=[{states}]; "
+            f"normal lifecycle transitions=[{transitions}]; accepted field aliases=[{aliases}]"
+        )
+    lines.append(
+        "- schedule command: action-only create/reschedule; use changes.title/action_type/person_id and either "
+        "an ISO due_date or timing='after 2 months'/'in 3 weeks'. The server resolves relative timing from "
+        "today by default (or an explicit order/anchor date) and "
+        "performs a compatible reopen-then-schedule transition for previously terminal actions."
+    )
+    lines.append(
+        "- correction command: use update for factual field/status corrections; illegal lifecycle edges are "
+        "accepted only on this explicit correction path, recorded as high-risk revisions, and never used by resolve. "
+        "Historical/voided rows require restore before update. Existing records may be addressed by entity_ref/target_entity_ref "
+        "such as TEST-12 in addition to numeric IDs."
+    )
     return "\n".join(lines)

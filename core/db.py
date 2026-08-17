@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 from storage import DB_PATH
@@ -13,3 +14,17 @@ def connect(path: str | Path | None = None, *, timeout: int = 20) -> sqlite3.Con
     c.execute("PRAGMA foreign_keys=ON")
     c.execute("PRAGMA journal_mode=WAL")
     return c
+
+
+@contextmanager
+def transaction(path: str | Path | None = None, *, timeout: int = 20):
+    """Yield a connection with commit/rollback and close ownership."""
+    connection = connect(path, timeout=timeout)
+    try:
+        yield connection
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()

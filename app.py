@@ -12,6 +12,7 @@ import threading
 import urllib.parse
 import webbrowser
 import zipfile
+from contextlib import contextmanager
 from datetime import datetime
 from email import policy
 from email.parser import BytesParser
@@ -59,6 +60,7 @@ from services.intents import (
 )
 from services.ai_change_plans import (
     ChangePlanValidationError,
+    CHANGE_PLAN_JSON_SCHEMA,
     create_change_plan,
     get_change_plan,
     apply_change_plan,
@@ -96,8 +98,47 @@ ensure_dirs()
 init_db.initialize()
 
 
-def db() -> sqlite3.Connection:
-    return db_connect()
+@contextmanager
+def db():
+    """Yield one transaction-scoped connection and always release its file handle.
+
+    Callers historically wrote ``with db() as c`` assuming SQLite's native
+    connection context manager also closes the connection. It only commits or
+    rolls back; it does not close. Keeping the transaction semantics here while
+    owning close/rollback at this boundary prevents leaked handles and Windows
+    file-lock failures across AI retries, background sync, and tests.
+    """
+    connection = db_connect()
+    try:
+        yield connection
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+@contextmanager
+def db_context():
+    """Compatibility wrapper that also closes raw connections supplied by tests.
+
+    Production uses :func:`db`; the extra layer keeps monkeypatched providers
+    from reintroducing the old leaked-connection behavior.
+    """
+    resource = db()
+    if isinstance(resource, sqlite3.Connection):
+        try:
+            yield resource
+            resource.commit()
+        except Exception:
+            resource.rollback()
+            raise
+        finally:
+            resource.close()
+        return
+    with resource as connection:
+        yield connection
 
 
 def rows(cur):
@@ -273,7 +314,7 @@ def evidence_tier(
 
 
 def get_ai_settings() -> dict:
-    with db() as c:
+    with db_context() as c:
         s = one(c.execute(
             "SELECT s.*, k.api_key AS _api_key_value FROM ai_settings s "
             "LEFT JOIN ai_api_keys k ON k.id=s.api_key_id WHERE s.id=1"
@@ -324,7 +365,7 @@ def ensure_ai(kind: str) -> dict:
 
 
 def add_ai_run(run_type: str, model: str, prompt_summary: str, person_ids=None, document_ids=None, input_chars=0) -> int:
-    with db() as c:
+    with db_context() as c:
         cur = c.execute(
             """INSERT INTO ai_runs(run_type,person_ids_json,document_ids_json,model,prompt_summary,input_chars)
                VALUES(?,?,?,?,?,?)""",
@@ -342,7 +383,7 @@ def add_ai_run(run_type: str, model: str, prompt_summary: str, person_ids=None, 
 
 
 def finish_ai_run(run_id: int, output_chars=0, error: str | None = None) -> None:
-    with db() as c:
+    with db_context() as c:
         c.execute(
             "UPDATE ai_runs SET status=?,output_chars=?,finished_at=?,error=? WHERE id=?",
             ("error" if error else "completed", output_chars, datetime.now().isoformat(timespec="seconds"), error, run_id),
@@ -561,7 +602,7 @@ def build_research_context(person_ids: list[int], question: str, max_chars: int 
     refs: list[str] = []
     ref_details: dict[str, str] = {}
     chunks: list[str] = []
-    with db() as c:
+    with db_context() as c:
         people = rows(c.execute(f"SELECT * FROM persons WHERE id IN ({placeholders}) ORDER BY id", person_ids))
         people_by_id = {int(p["id"]): p for p in people}
         chunks.append("PEOPLE\n" + "\n".join(
@@ -803,7 +844,7 @@ def build_mutation_context(
     placeholders = ",".join("?" for _ in person_ids)
     extras: list[str] = []
     target_meta: dict = {}
-    with db() as c:
+    with db_context() as c:
         target = build_correction_target_context(c, person_ids, question, session_id=session_id)
         target_meta = {
             "actionable_without_record_id": target.actionable_without_record_id,
@@ -976,7 +1017,7 @@ def cited_source_refs(text: str, available_refs: list[str], dataset: dict | None
 
 def prune_ai_sessions(keep_count: int = 10) -> None:
     """Keep only the most recent keep_count sessions and delete earlier ones."""
-    with db() as c:
+    with db_context() as c:
         keep_ids = [
             r[0] for r in c.execute(
                 """SELECT s.id
@@ -996,7 +1037,7 @@ def prune_ai_sessions(keep_count: int = 10) -> None:
 
 
 def create_ai_session(person_ids: list[int], question: str) -> int:
-    with db() as c:
+    with db_context() as c:
         cur = c.execute(
             "INSERT INTO ai_sessions(title,person_ids_json) VALUES(?,?)",
             (_session_title(question) or "New investigation", json.dumps(person_ids)),
@@ -1008,7 +1049,7 @@ def create_ai_session(person_ids: list[int], question: str) -> int:
 
 
 def update_ai_session_people(session_id: int, person_ids: list[int]) -> None:
-    with db() as c:
+    with db_context() as c:
         if not one(c.execute("SELECT id FROM ai_sessions WHERE id=?", (session_id,))):
             raise ValueError("Investigation session not found")
         c.execute(
@@ -1019,7 +1060,7 @@ def update_ai_session_people(session_id: int, person_ids: list[int]) -> None:
 
 
 def add_ai_message(session_id: int, role: str, content: str, source_refs=None, metadata=None) -> int:
-    with db() as c:
+    with db_context() as c:
         cur = c.execute(
             """INSERT INTO ai_messages(session_id,role,content,source_refs_json,metadata_json)
                VALUES(?,?,?,?,?)""",
@@ -1038,7 +1079,7 @@ def add_ai_message(session_id: int, role: str, content: str, source_refs=None, m
 
 def list_ai_sessions(limit: int = 10) -> list[dict]:
     prune_ai_sessions(limit)
-    with db() as c:
+    with db_context() as c:
         data = rows(c.execute(
             """SELECT s.*,
                       COUNT(m.id) message_count,
@@ -1056,7 +1097,7 @@ def list_ai_sessions(limit: int = 10) -> list[dict]:
 
 
 def get_ai_session(session_id: int) -> dict | None:
-    with db() as c:
+    with db_context() as c:
         session = one(c.execute("SELECT * FROM ai_sessions WHERE id=?", (session_id,)))
         if not session:
             return None
@@ -1097,7 +1138,7 @@ def bounded_session_history(session_id: int | None, max_messages: int = 20, max_
     """
     if not session_id:
         return [], "", ""
-    with db() as c:
+    with db_context() as c:
         all_messages = rows(c.execute(
             "SELECT id,role,content FROM ai_messages WHERE session_id=? ORDER BY id",
             (session_id,),
@@ -1155,8 +1196,8 @@ def is_change_request(question: str) -> bool:
     text = re.sub(r"\s+", " ", question or "").strip().casefold()
     if not text:
         return False
-    mutation_verbs = r"\b(correct|fix|edit|update|move|reassign|merge|split|organize|reorganize|rename|set|mark|remove|delete|unlink|link|assign|combine|separate|replace|resolve|reconcile|close|cancel|decline|deprioritize|supersede|reclassify|clean)\b"
-    mutation_phrases = r"\b(belongs? to|wrong person|wrong patient|duplicate|duplicates|same record|misattribut|make .* record|propose changes|apply changes)\b"
+    mutation_verbs = r"\b(correct|fix|edit|update|move|reassign|merge|split|organize|reorganize|rename|set|mark|remove|delete|unlink|link|assign|combine|separate|replace|resolve|reconcile|close|cancel|decline|deprioritize|supersede|reclassify|clean|schedule|reschedule|rebook|reopen|replan)\b"
+    mutation_phrases = r"\b(belongs? to|wrong person|wrong patient|duplicate|duplicates|same record|misattribut|make .* record|propose changes|apply changes|follow[- ]?up .* (schedule|plan|create)|scheduled .* follow[- ]?up)\b"
     return bool(re.search(mutation_verbs, text) or re.search(mutation_phrases, text) or _is_medication_course_update_request(text))
 
 
@@ -1254,19 +1295,25 @@ Return JSON only using exactly this shape:
   "warnings": ["short warning"],
   "operations": [
     {
-      "operation": "create" | "update" | "resolve" | "reclassify" | "merge" | "link" | "unlink" | "void" | "restore" | "assert_correction",
+      "operation": "create" | "update" | "resolve" | "schedule" | "reclassify" | "merge" | "link" | "unlink" | "void" | "restore" | "assert_correction",
       "operation_key": null or "short_local_name",
       "entity_type": "condition" | "medication" | "test" | "visit" | "timeline" | "action" | "correction",
       "entity_id": null or 123,
+      "entity_ref": null or "TEST-123",
+      "record_ref": null or "TEST-123",
       "entity_operation_key": null or "earlier_local_name",
       "target_entity_type": null or "test",
       "target_entity_id": null or 456,
+      "target_entity_ref": null or "TEST-456",
+      "target_ref": null or "TEST-456",
       "target_operation_key": null or "earlier_local_name",
       "relation_type": null or "represented_by" | "same_clinical_intent" | "satisfies" | "result_of" | "followup_of" | "alternative_to" | "replaces" | "related_to",
       "changes": {"clinical_field": "new value"},
       "reason": "clinical reason for this operation",
       "source_refs": ["TEST-123", "DOC-4/TEXT-9"],
-      "risk_level": "low" | "medium" | "high"
+      "risk_level": "low" | "medium" | "high",
+      "timing": null or "after 2 months" or {"amount": 2, "unit": "months"},
+      "anchor_date": null or "YYYY-MM-DD"
     }
   ]
 }
@@ -1281,6 +1328,7 @@ Think in clinical/domain operations, not tables:
 - void: the record itself is confirmed erroneous and should disappear from current clinical state; preserve the original row/audit instead of deleting it. changes must be {}.
 - restore: reverse a prior void when the historical row should again be current. changes must be {}.
 - assert_correction: preserve a user-approved correction to an earlier AI/derived interpretation when there is no canonical row that safely represents the corrected truth, or when an interpretation override should remain explicit. Use entity_type="correction", no entity_id/target, and changes={"person_id":...,"concept":"short clinical concept","original_claim":"earlier claim if known","corrected_assertion":"what is actually true according to the user","polarity":"corrected|denied|qualified|replaced","related_entity_type":null or canonical type,"related_entity_id":null or id}. This is an internal evidence overlay, not a new visible task.
+- schedule: create a new action or reschedule an existing action. Use entity_type="action". For a new action omit entity_id and include a human title, person_id when needed, action_type="followup" or "appointment", and timing such as "after 2 months". For an existing action include entity_id and the fields to change. The server converts timing to a real due_date (today is the default anchor unless you provide anchor_date or timing.anchor) and safely reopens a terminal action before marking it scheduled; do not place relative prose in due_date.
 
 Clinical representation rules:
 1. An explicit investigation order/result belongs to TEST, not ACTION. ACTION is only a genuine human next step (appointment, follow-up, obtain document, medication task, etc.). If a legacy test-like ACTION is the investigation itself, reclassify it to TEST rather than creating a second competing task.
@@ -1291,13 +1339,16 @@ Clinical representation rules:
 6. User statements may be evidence for a correction even when no document proves it. Use a warning and high risk when the assertion materially changes medical history. Never fabricate a date/result/diagnosis.
 7. A correction does NOT require an existing canonical row. If the user clearly states that an earlier AI/derived claim is wrong and states the corrected truth, do not ask them to identify a record ID that may not exist. If a safe canonical representation exists, use it (for example, a clearly denied/unconfirmed condition may be recorded as condition status=ruled_out). Otherwise use assert_correction so future summaries stop repeating the false inference while original source documents remain unchanged.
 8. Ask ONE clinical clarification question only when the *clinical truth itself* is still ambiguous (for example which of two different tests the user means, or whether a medicine was stopped versus merely reduced). Do NOT clarify merely because there is no matching row, because the prior assistant claim was derived rather than canonical, or because multiple storage representations exist; resolve those implementation details yourself from the target-first context.
-9. Use only IDs and source refs present in context. Field aliases may be natural (e.g. test_name); the server canonicalizes safe aliases, but use the canonical fields below whenever possible.
-10. Group all consequences of one user instruction into one change plan. The user should approve the clinical facts once; deterministic reconciliation is automatic afterward. A split is normally expressed as create/reclassify the correct facts plus void or merge the old composite representation; preserve its history.
-11. When a later link/unlink must refer to a record created or reclassified earlier in the SAME plan, assign that producer a unique operation_key (lowercase letters/digits/underscores). Then use entity_operation_key or target_operation_key instead of the unknown numeric ID. Local references may only point backward to an earlier create/reclassify/merge operation. This is how one approval can create/correct records and connect them coherently.
-12. MEDICATION COURSE OUTCOMES: when the user says that a prescription/course/set of medicines has finished, resolve every clearly matching current medication in ONE coherent plan with status=completed. Do not demand a separate reason for normal completion and do not ask the user to edit each medicine. If the user says medicines were stopped early, use status=discontinued and reuse one shared reason across the matching medicines. If placed on hold, use status=on_hold. Use one supplied effective/end date across the cohort; if no date is stated, do not invent one. Do not include chronic/indefinite medicines unless the user clearly includes them. Prefer the CURRENT MEDICATION COURSE SNAPSHOT when present and use source document, start date, duration, prescriber and wording to identify the cohort.
+9. Use only IDs or canonical record refs present in context. `entity_ref`/`record_ref` and `target_entity_ref`/`target_ref` accept refs such as TEST-123 and are preferred when copying a numeric ID is uncertain. For an existing record, provide either its ID or ref, never both. If one unambiguous entity ref is cited in source_refs, the server can bind it, but do not rely on guessing when there are multiple candidates. Field aliases may be natural (e.g. test_name); the server canonicalizes safe aliases, but use the canonical fields below whenever possible.
+10. A factual correction to a status is an `update`, even when the lifecycle graph would normally reject the transition (for example a test was mistakenly marked completed but should be ordered). The server records this as a high-risk status correction and preserves the prior state in revision history. Use `resolve` only when the status is a new clinical outcome that really happened. Use `restore` for a voided row; do not update a historical/voided row directly.
+11. Group all consequences of one user instruction into one change plan. The user should approve the clinical facts once; deterministic reconciliation is automatic afterward. A split is normally expressed as create/reclassify the correct facts plus void or merge the old composite representation; preserve its history.
+12. When a later link/unlink must refer to a record created or reclassified earlier in the SAME plan, assign that producer a unique operation_key (lowercase letters/digits/underscores). Then use entity_operation_key or target_operation_key instead of the unknown numeric ID. Local references may only point backward to an earlier create/reclassify/merge operation. This is how one approval can create/correct records and connect them coherently.
+13. MEDICATION COURSE OUTCOMES: when the user says that a prescription/course/set of medicines has finished, resolve every clearly matching current medication in ONE coherent plan with status=completed. Do not demand a separate reason for normal completion and do not ask the user to edit each medicine. If the user says medicines were stopped early, use status=discontinued and reuse one shared reason across the matching medicines. If placed on hold, use status=on_hold. Use one supplied effective/end date across the cohort; if no date is stated, do not invent one. Do not include chronic/indefinite medicines unless the user clearly includes them. Prefer the CURRENT MEDICATION COURSE SNAPSHOT when present and use source document, start date, duration, prescriber and wording to identify the cohort.
+14. SCHEDULING COMPLETENESS: if the request explicitly asks for a follow-up/appointment/task to be scheduled or created, include the schedule operation in the same coherent plan as any related record correction. Do not silently update a medical record while omitting the requested care action.
 
 Canonical editable vocabulary:
 """ + semantic_schema,
+        "SERVER LOCAL DATE (relative timing is resolved by the application, not by you): " + datetime.now().date().isoformat(),
         "The selected records below are the only vault data you may use. Available source references: " + ", ".join(refs),
         "CORRECTION RESOLUTION SIGNALS (server-computed, not medical evidence): " + json.dumps(correction_meta, ensure_ascii=False),
     ]
@@ -1317,7 +1368,7 @@ Canonical editable vocabulary:
         result = openai_chat_result(
             ai["base_url"], ai["model"], messages, api_key=ai.get("api_key"),
             max_tokens=_change_plan_max_tokens(ai, max_out, 2200),
-            temperature=0.0, json_mode=True, timeout=420,
+            temperature=0.0, json_mode=True, json_schema=CHANGE_PLAN_JSON_SCHEMA, timeout=420,
         )
         raw = result["content"]
         model_plan = extract_json_object(raw)
@@ -1347,7 +1398,7 @@ Canonical editable vocabulary:
             retried = openai_chat_result(
                 ai["base_url"], ai["model"], retry_messages, api_key=ai.get("api_key"),
                 max_tokens=_change_plan_max_tokens(ai, max_out, 2600),
-                temperature=0.0, json_mode=True, timeout=420,
+                temperature=0.0, json_mode=True, json_schema=CHANGE_PLAN_JSON_SCHEMA, timeout=420,
             )["content"]
             raw += "\n" + retried
             model_plan = extract_json_object(retried)
@@ -1397,7 +1448,7 @@ Canonical editable vocabulary:
             }
 
         try:
-            with db() as c:
+            with db_context() as c:
                 plan = create_change_plan(
                     c, session_id=session_id, request=question, person_ids=person_ids,
                     model_plan=model_plan, available_refs=refs, model=ai["model"],
@@ -1418,12 +1469,12 @@ Canonical editable vocabulary:
             repaired = openai_chat_result(
                 ai["base_url"], ai["model"], repair_messages, api_key=ai.get("api_key"),
                 max_tokens=_change_plan_max_tokens(ai, max_out, 2200),
-                temperature=0.0, json_mode=True, timeout=420,
+                temperature=0.0, json_mode=True, json_schema=CHANGE_PLAN_JSON_SCHEMA, timeout=420,
             )["content"]
             raw += "\n" + repaired
             try:
                 repaired_plan = extract_json_object(repaired)
-                with db() as c:
+                with db_context() as c:
                     plan = create_change_plan(
                         c, session_id=session_id, request=question, person_ids=person_ids,
                         model_plan=repaired_plan, available_refs=refs, model=ai["model"],
@@ -1437,7 +1488,7 @@ Canonical editable vocabulary:
                     "clarification": "Please identify the clinical fact or record you want corrected, and what actually happened; you do not need to provide database field names.",
                     "risk_level": "medium", "warnings": [], "operations": [],
                 }
-                with db() as c:
+                with db_context() as c:
                     plan = create_change_plan(
                         c, session_id=session_id, request=question, person_ids=person_ids,
                         model_plan=fallback, available_refs=refs, model=ai["model"],
@@ -1449,7 +1500,7 @@ Canonical editable vocabulary:
 
     if session_id is None:
         session_id = create_ai_session(person_ids, question)
-        with db() as c:
+        with db_context() as c:
             c.execute("UPDATE ai_change_plans SET session_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", (session_id, plan["id"]))
             c.commit()
         plan["session_id"] = session_id
@@ -1615,7 +1666,7 @@ def ai_packet(person_id: int) -> str | None:
     def current_clause(entity_type: str, table: str) -> str:
         return current_record_clause(entity_type, table)
 
-    with db() as c:
+    with db_context() as c:
         p = one(c.execute("SELECT * FROM persons WHERE id=?", (person_id,)))
         if not p:
             return None
@@ -1739,14 +1790,14 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/dashboard":
                 return self.dashboard()
             if path == "/api/persons":
-                with db() as c:
+                with db_context() as c:
                     data = rows(c.execute("SELECT * FROM persons ORDER BY is_patient DESC,id"))
                 return self.send_json(data)
             if path.startswith("/api/person/"):
                 pid = int(path.rsplit("/", 1)[-1])
                 return self.person(pid)
             if path == "/api/relationships":
-                with db() as c:
+                with db_context() as c:
                     data = rows(c.execute("""SELECT fr.*,a.name person_a,b.name person_b FROM family_relationships fr JOIN persons a ON a.id=fr.person_a_id JOIN persons b ON b.id=fr.person_b_id ORDER BY fr.id"""))
                 return self.send_json(data)
             if path == "/api/documents":
@@ -1780,12 +1831,12 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/ai/openrouter/models":
                 return self.send_json(list_openrouter_models())
             if path == "/api/ai/runs":
-                with db() as c:
+                with db_context() as c:
                     return self.send_json(rows(c.execute("SELECT * FROM ai_runs ORDER BY id DESC LIMIT 50")))
             if path == "/api/ai/sessions":
                 return self.send_json(list_ai_sessions())
             if re.fullmatch(r"/api/ai/change-plan/\d+", path):
-                with db() as c:
+                with db_context() as c:
                     plan = get_change_plan(c, int(path.rsplit("/", 1)[-1]))
                 if not plan:
                     return self.notfound()
@@ -1988,13 +2039,13 @@ class H(BaseHTTPRequestHandler):
                 operation_ids = x.get("operation_ids")
                 if operation_ids is not None and not isinstance(operation_ids, list):
                     raise ValueError("operation_ids must be an array")
-                with db() as c:
+                with db_context() as c:
                     result = apply_change_plan(c, plan_id, operation_ids=operation_ids)
                     result["change_plan"] = get_change_plan(c, plan_id)
                 return self.send_json(result, 409 if result.get("status") == "stale" else 200)
             if re.fullmatch(r"/api/ai/change-plan/\d+/reject", path):
                 plan_id = int(path.split("/")[4])
-                with db() as c:
+                with db_context() as c:
                     result = reject_change_plan(c, plan_id)
                     result["change_plan"] = get_change_plan(c, plan_id)
                 return self.send_json(result)
@@ -2040,7 +2091,7 @@ class H(BaseHTTPRequestHandler):
         text_url = s.get("text_base_url", "http://127.0.0.1:11500/v1")
         is_codex = s.get("text_backend") == CODEX_APP_SERVER_BACKEND or is_codex_app_server(text_url)
         is_cloud = not is_codex and "127.0.0.1" not in text_url and "localhost" not in text_url
-        with db() as c:
+        with db_context() as c:
             meta = one(c.execute("SELECT value FROM app_meta WHERE key='schema_version'")) or {}
         self.send_json({
             "version": APP_VERSION,
@@ -2071,7 +2122,7 @@ class H(BaseHTTPRequestHandler):
         })
 
     def dashboard(self):
-        with db() as c:
+        with db_context() as c:
             stats = {
                 "patients": c.execute("SELECT COUNT(*) FROM persons WHERE is_patient=1").fetchone()[0],
                 "documents": c.execute("SELECT COUNT(*) FROM documents").fetchone()[0],
@@ -2109,7 +2160,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json({"stats": stats, "people": people, "actions": actions, "inbox": inbox})
 
     def person(self, pid: int):
-        with db() as c:
+        with db_context() as c:
             p = one(c.execute("SELECT * FROM persons WHERE id=?", (pid,)))
             if not p:
                 return self.notfound()
@@ -2162,12 +2213,12 @@ class H(BaseHTTPRequestHandler):
             sql += " AND d.doc_type=?"
             params.append(typ)
         sql += " ORDER BY d.date DESC,d.id DESC"
-        with db() as c:
+        with db_context() as c:
             data = rows(c.execute(sql, params))
         self.send_json(data)
 
     def document_detail(self, did: int):
-        with db() as c:
+        with db_context() as c:
             d = one(c.execute("SELECT d.*,p.name primary_person FROM documents d LEFT JOIN persons p ON p.id=d.primary_person_id WHERE d.id=?", (did,)))
             if not d:
                 return self.notfound()
@@ -2204,7 +2255,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json(d)
 
     def actions(self, q):
-        with db() as c:
+        with db_context() as c:
             data = rows(c.execute(f"""SELECT a.*,p.name person_name,d.title document_title,
                   lt.name linked_test_name,lt.status linked_test_status,lt.test_date linked_test_date,
                   lt.result_value linked_test_result,lt.unit linked_test_unit,lt.result_text linked_test_text
@@ -2217,7 +2268,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json(data)
 
     def action_candidate_tests(self, aid: int):
-        with db() as c:
+        with db_context() as c:
             action = one(c.execute("SELECT * FROM actions WHERE id=?", (aid,)))
             if not action:
                 return self.notfound()
@@ -2231,7 +2282,7 @@ class H(BaseHTTPRequestHandler):
         else:
             test_id = None
         reason = (x.get("reason") or "").strip() or None
-        with db() as c:
+        with db_context() as c:
             old = one(c.execute("SELECT * FROM actions WHERE id=?", (aid,)))
             if not old:
                 return self.notfound()
@@ -2248,7 +2299,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json({"ok": True, "action": updated})
 
     def action_history(self, aid: int):
-        with db() as c:
+        with db_context() as c:
             action = one(c.execute("""SELECT a.*,p.name person_name,d.title document_title,
                   lt.name linked_test_name,lt.status linked_test_status,lt.test_date linked_test_date,
                   lt.result_value linked_test_result,lt.unit linked_test_unit,lt.result_text linked_test_text
@@ -2269,7 +2320,7 @@ class H(BaseHTTPRequestHandler):
         if not term:
             return self.send_json({"documents": [], "timeline": [], "medications": [], "text": []})
         like = f"%{term}%"
-        with db() as c:
+        with db_context() as c:
             docs = rows(c.execute("SELECT d.id,d.date,d.title,d.doc_type,p.name person_name FROM documents d LEFT JOIN persons p ON p.id=d.primary_person_id WHERE d.title LIKE ? OR d.notes LIKE ? ORDER BY d.date DESC LIMIT 50", (like, like)))
             tl = rows(c.execute(f"""SELECT t.*,p.name person_name FROM timeline t JOIN persons p ON p.id=t.person_id
                 WHERE (t.title LIKE ? OR t.summary LIKE ?)
@@ -2285,7 +2336,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json({"documents": docs, "timeline": tl, "medications": meds, "text": text})
 
     def file(self, did: int):
-        with db() as c:
+        with db_context() as c:
             d = one(c.execute("SELECT * FROM documents WHERE id=?", (did,)))
         if not d:
             return self.notfound()
@@ -2305,7 +2356,7 @@ class H(BaseHTTPRequestHandler):
         name = (x.get("name") or "").strip()
         if not name:
             raise ValueError("Name is required")
-        with db() as c:
+        with db_context() as c:
             cur = c.execute("INSERT INTO persons(name,relation,is_patient,sex,date_of_birth,approx_age,overview,notes) VALUES(?,?,?,?,?,?,?,?)", (
                 name, x.get("relation") or "Family", 1 if x.get("is_patient", True) not in (False, 0, "0") else 0,
                 x.get("sex") or None, x.get("date_of_birth") or None, x.get("approx_age") or None, x.get("overview") or None, x.get("notes") or None,
@@ -2317,7 +2368,7 @@ class H(BaseHTTPRequestHandler):
         a, b = int(x.get("person_a_id")), int(x.get("person_b_id"))
         if a == b:
             raise ValueError("A person cannot be related to themselves")
-        with db() as c:
+        with db_context() as c:
             cur = c.execute("INSERT OR REPLACE INTO family_relationships(person_a_id,person_b_id,relationship_type,biological,certainty,notes) VALUES(?,?,?,?,?,?)", (
                 a, b, x.get("relationship_type") or "relative", None if x.get("biological") in (None, "", "unknown") else int(bool(x.get("biological") in (1, True, "1", "true", "yes"))),
                 "user_asserted", x.get("notes") or None,
@@ -2344,7 +2395,7 @@ class H(BaseHTTPRequestHandler):
             "responsible_person": (x.get("responsible_person") or "").strip() or None,
             "notes": (x.get("notes") or "").strip() or None,
         }
-        with db() as c:
+        with db_context() as c:
             result = create_entity(
                 c, "action", values, provenance={"verification": "user_asserted"}, actor="user",
                 reason="Action created by user", allow_investigation_action_promotion=False,
@@ -2371,7 +2422,7 @@ class H(BaseHTTPRequestHandler):
             "responsible_person": (x.get("responsible_person") or "").strip() or None,
             "notes": (x.get("notes") or "").strip() or None,
         }
-        with db() as c:
+        with db_context() as c:
             old = one(c.execute("SELECT * FROM actions WHERE id=?", (aid,)))
             if not old:
                 return self.notfound()
@@ -2408,7 +2459,7 @@ class H(BaseHTTPRequestHandler):
         replacement = x.get("superseded_by_action_id") or None
         replacement = int(replacement) if replacement not in (None, "") else None
 
-        with db() as c:
+        with db_context() as c:
             old = one(c.execute("SELECT * FROM actions WHERE id=?", (aid,)))
             if not old:
                 return self.notfound()
@@ -2442,7 +2493,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json({"ok": True, "action": updated})
 
     def toggle_action(self, aid: int):
-        with db() as c:
+        with db_context() as c:
             a = one(c.execute("SELECT * FROM actions WHERE id=?", (aid,)))
             if not a:
                 return self.notfound()
@@ -2456,7 +2507,7 @@ class H(BaseHTTPRequestHandler):
         pid, event_date, title = int(x.get("person_id")), (x.get("event_date") or "").strip(), (x.get("title") or "").strip()
         if not event_date or not title:
             raise ValueError("Person, date and title are required")
-        with db() as c:
+        with db_context() as c:
             result = create_entity(c, "timeline", {
                 "person_id": pid, "event_date": event_date, "event_type": x.get("event_type") or "Note",
                 "title": title, "summary": x.get("summary") or None,
@@ -2469,7 +2520,7 @@ class H(BaseHTTPRequestHandler):
         if not name:
             raise ValueError("Medication name is required")
         status = canonical_medication_status(x.get("status"), default="needs_confirmation")
-        with db() as c:
+        with db_context() as c:
             result = create_entity(c, "medication", {
                 "person_id": pid, "name": name, "strength": x.get("strength") or None,
                 "schedule": x.get("schedule") or None, "duration": x.get("duration") or None,
@@ -2483,7 +2534,7 @@ class H(BaseHTTPRequestHandler):
         st = x.get("status")
         event_date = clean_date(x.get("event_date"), "Medication lifecycle date")
         reason = (x.get("reason") or "").strip()
-        with db() as c:
+        with db_context() as c:
             if st in {"completed", "discontinued", "on_hold", "active"}:
                 result = bulk_update_medication_course(
                     c, [mid], st, event_date=event_date, reason=reason, actor="user"
@@ -2501,7 +2552,7 @@ class H(BaseHTTPRequestHandler):
         status = canonical_medication_status(x.get("status"), default="completed")
         event_date = clean_date(x.get("event_date"), "Medication lifecycle date")
         reason = (x.get("reason") or "").strip()
-        with db() as c:
+        with db_context() as c:
             result = bulk_update_medication_course(
                 c, raw_ids, status, event_date=event_date, reason=reason, actor="user_bulk_course"
             )
@@ -2511,7 +2562,7 @@ class H(BaseHTTPRequestHandler):
     def test_status(self, tid, x):
         st = x.get("status")
         event_date = clean_date(x.get("event_date"), "Lifecycle date")
-        with db() as c:
+        with db_context() as c:
             updated = transition_test(c, tid, st, event_date=event_date, reason=(x.get("reason") or "Test lifecycle updated").strip())
             c.commit()
         self.send_json({"ok": True, "test": updated})
@@ -2523,7 +2574,7 @@ class H(BaseHTTPRequestHandler):
         pid = int(fields.get("person_id") or 0)
         title = (fields.get("title") or "").strip()
         role = fields.get("role") or "patient"
-        with db() as c:
+        with db_context() as c:
             p = one(c.execute("SELECT * FROM persons WHERE id=?", (pid,)))
             if not p:
                 raise ValueError("Invalid person")
@@ -2536,7 +2587,7 @@ class H(BaseHTTPRequestHandler):
         title_final = title or dest.stem
         sha = hashlib.sha256(f["content"]).hexdigest()
         mime = f.get("content_type") or mimetypes.guess_type(original)[0]
-        with db() as c:
+        with db_context() as c:
             dup = one(c.execute("SELECT id,title FROM documents WHERE sha256=?", (sha,)))
             cur = c.execute("""INSERT INTO documents(primary_person_id,date,title,doc_type,rel_path,mime_type,sha256,notes,processing_status,verification)
               VALUES(?,?,?,?,?,?,?,?,?,?)""", (pid, date, title_final, fields.get("doc_type") or doc_type(original), rel, mime, sha, fields.get("notes") or "Added through Family Health Hub.", "stored", "documented"))
@@ -2560,7 +2611,7 @@ class H(BaseHTTPRequestHandler):
         content = (x.get("content") or "").strip()
         if not content:
             raise ValueError("Companion text is empty")
-        with db() as c:
+        with db_context() as c:
             if not one(c.execute("SELECT id FROM documents WHERE id=?", (did,))):
                 return self.notfound()
             preferred = 1 if x.get("is_preferred", True) not in (False, 0, "0") else 0
@@ -2573,7 +2624,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json({"ok": True, "id": cur.lastrowid})
 
     def set_preferred_text(self, sid: int):
-        with db() as c:
+        with db_context() as c:
             src = one(c.execute("SELECT document_id FROM document_text_sources WHERE id=?", (sid,)))
             if not src:
                 return self.notfound()
@@ -2583,7 +2634,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json({"ok": True})
 
     def delete_text_source(self, sid: int):
-        with db() as c:
+        with db_context() as c:
             src = one(c.execute("SELECT document_id, is_preferred FROM document_text_sources WHERE id=?", (sid,)))
             if not src:
                 return self.notfound()
@@ -2625,7 +2676,7 @@ class H(BaseHTTPRequestHandler):
             ("visits", "visit"),
             ("timeline", "timeline"),
         ]
-        with db() as c:
+        with db_context() as c:
             doc = one(c.execute("SELECT * FROM documents WHERE id=?", (did,)))
             if not doc:
                 return self.notfound()
@@ -2704,7 +2755,7 @@ class H(BaseHTTPRequestHandler):
         })
 
     def accept_proposal(self, prop_id: int, x):
-        with db() as c:
+        with db_context() as c:
             p = one(c.execute("SELECT ep.*,d.date document_date FROM extraction_proposals ep JOIN documents d ON d.id=ep.document_id WHERE ep.id=?", (prop_id,)))
             if not p:
                 return self.notfound()
@@ -2805,7 +2856,7 @@ class H(BaseHTTPRequestHandler):
         payload = x.get("payload")
         if not isinstance(payload, dict):
             raise ValueError("Corrected payload must be an object")
-        with db() as c:
+        with db_context() as c:
             p = one(c.execute("SELECT * FROM extraction_proposals WHERE id=?", (prop_id,)))
             if not p:
                 return self.notfound()
@@ -2818,7 +2869,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json({"ok": True, "status": "proposed", "was_edited": True})
 
     def reject_proposal(self, prop_id: int):
-        with db() as c:
+        with db_context() as c:
             p = one(c.execute("SELECT status FROM extraction_proposals WHERE id=?", (prop_id,)))
             if not p:
                 return self.notfound()
@@ -2842,7 +2893,7 @@ class H(BaseHTTPRequestHandler):
         if followup is not None:
             if not isinstance(followup, dict) or followup.get("fact_type") not in {"condition", "medication", "test", "visit", "timeline", "action"} or not isinstance(followup.get("payload"), dict):
                 raise ValueError("The follow-up fact proposal is invalid")
-        with db() as c:
+        with db_context() as c:
             p = one(c.execute("SELECT * FROM extraction_proposals WHERE id=?", (prop_id,)))
             if not p:
                 return self.notfound()
@@ -2879,7 +2930,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json({"ok": True, "status": "resolved", "followup_proposal_id": followup_id})
 
     def reopen_proposal(self, prop_id: int):
-        with db() as c:
+        with db_context() as c:
             p = one(c.execute("SELECT document_id,status FROM extraction_proposals WHERE id=?", (prop_id,)))
             if not p:
                 return self.notfound()
@@ -2901,7 +2952,7 @@ class H(BaseHTTPRequestHandler):
         # accidental side effect of the generic editor.
         payload.pop("person_id", None)
         payload.pop("change_reason", None)
-        with db() as c:
+        with db_context() as c:
             table = CANONICAL_TABLES[entity_type]
             if not c.execute(f"SELECT 1 FROM {table} WHERE id=?", (entity_id,)).fetchone():
                 return self.notfound()
@@ -2924,7 +2975,7 @@ class H(BaseHTTPRequestHandler):
         if entity_type not in CANONICAL_TABLES:
             raise ValueError(f"Invalid canonical entity type: {entity_type}")
         reason = ((x or {}).get("reason") or "Removed from current clinical state by user").strip()
-        with db() as c:
+        with db_context() as c:
             table = CANONICAL_TABLES[entity_type]
             old = one(c.execute(f"SELECT * FROM {table} WHERE id=?", (entity_id,)))
             if not old:
@@ -2940,7 +2991,7 @@ class H(BaseHTTPRequestHandler):
         })
 
     def delete_accepted_proposal(self, prop_id: int, x: dict | None = None):
-        with db() as c:
+        with db_context() as c:
             p = one(c.execute("SELECT * FROM extraction_proposals WHERE id=?", (prop_id,)))
             if not p:
                 return self.notfound()
@@ -2979,7 +3030,7 @@ class H(BaseHTTPRequestHandler):
         scope = payload.get("scope") or "all"
         prop_ids = payload.get("proposal_ids")
 
-        with db() as c:
+        with db_context() as c:
             doc = one(c.execute("SELECT * FROM documents WHERE id=?", (did,)))
             if not doc:
                 return self.notfound()
@@ -3056,7 +3107,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json({"ok": True, "scope": scope, "document_id": did})
 
     def get_canonical_revisions(self, entity_type: str, entity_id: int):
-        with db() as c:
+        with db_context() as c:
             revs = rows(c.execute(
                 "SELECT * FROM record_revisions WHERE entity_type=? AND entity_id=? ORDER BY created_at DESC, id DESC",
                 (entity_type, entity_id),
@@ -3086,7 +3137,7 @@ class H(BaseHTTPRequestHandler):
         if fact_type not in CANONICAL_TABLES:
             raise ValueError(f"Unsupported fact type: {fact_type}")
 
-        with db() as c:
+        with db_context() as c:
             doc = one(c.execute("SELECT * FROM documents WHERE id=?", (did,)))
             if not doc:
                 return self.notfound()
@@ -3159,7 +3210,7 @@ class H(BaseHTTPRequestHandler):
             "vision_model", "vision_managed_ref", "vision_api_key", "api_key_id", "context_tokens",
             "auto_start"
         ]
-        with db() as c:
+        with db_context() as c:
             current = one(c.execute("SELECT * FROM ai_settings WHERE id=1"))
             vals = {k: x.get(k, current.get(k)) for k in allowed}
             vals["enabled"] = 1 if vals["enabled"] in (1, True, "1", "true", "on") else 0
@@ -3178,7 +3229,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json(test_openai_server(ai["base_url"], ai["model"], vision=(kind == "vision"), api_key=ai.get("api_key"), reasoning_effort=ai.get("reasoning_effort")))
 
     def list_ai_api_keys(self):
-        with db() as c:
+        with db_context() as c:
             keys = rows(c.execute(
                 "SELECT k.id, k.name, k.created_at, k.updated_at, "
                 "COUNT(p.id) AS provider_count, "
@@ -3197,7 +3248,7 @@ class H(BaseHTTPRequestHandler):
             raise ValueError("API key name is required")
         if not value:
             raise ValueError("API key value is required")
-        with db() as c:
+        with db_context() as c:
             try:
                 cur = c.execute("INSERT INTO ai_api_keys(name, api_key) VALUES(?, ?)", (name, value))
             except sqlite3.IntegrityError as exc:
@@ -3209,7 +3260,7 @@ class H(BaseHTTPRequestHandler):
         name = (x.get("name") or "").strip()
         if not name:
             raise ValueError("API key name is required")
-        with db() as c:
+        with db_context() as c:
             key = one(c.execute("SELECT id FROM ai_api_keys WHERE id=?", (key_id,)))
             if not key:
                 return self.notfound()
@@ -3224,7 +3275,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json({"ok": True, "id": key_id, "name": name})
 
     def delete_ai_api_key(self, key_id: int):
-        with db() as c:
+        with db_context() as c:
             key = one(c.execute("SELECT id FROM ai_api_keys WHERE id=?", (key_id,)))
             if not key:
                 return self.notfound()
@@ -3233,7 +3284,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json({"ok": True})
 
     def list_ai_providers(self):
-        with db() as c:
+        with db_context() as c:
             providers = rows(c.execute(
                 "SELECT p.*, k.name AS api_key_name, "
                 "CASE WHEN p.api_key_id IS NOT NULL OR COALESCE(p.text_api_key,'')<>'' THEN 1 ELSE 0 END AS api_key_configured "
@@ -3269,7 +3320,7 @@ class H(BaseHTTPRequestHandler):
         vision_base_url = text_base_url
         api_key_id = int(x["api_key_id"]) if str(x.get("api_key_id") or "").isdigit() else None
         is_active = 1 if x.get("is_active") in (1, True, "1", "true") else 0
-        with db() as c:
+        with db_context() as c:
             if api_key_id and not one(c.execute("SELECT id FROM ai_api_keys WHERE id=?", (api_key_id,))):
                 raise ValueError("Selected API key was not found")
             if backend == "opencode_zen" and not api_key_id:
@@ -3306,7 +3357,7 @@ class H(BaseHTTPRequestHandler):
             raise ValueError("Provider name is required")
         text_model = (x.get("text_model") or "").strip()
         text_base_url = (x.get("text_base_url") or "").strip()
-        with db() as c:
+        with db_context() as c:
             p = one(c.execute("SELECT * FROM ai_providers WHERE id=?", (pid,)))
             if not p:
                 return self.notfound()
@@ -3358,7 +3409,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json({"ok": True})
 
     def delete_ai_provider(self, pid: int):
-        with db() as c:
+        with db_context() as c:
             p = one(c.execute("SELECT * FROM ai_providers WHERE id=?", (pid,)))
             if not p:
                 return self.notfound()
@@ -3372,7 +3423,7 @@ class H(BaseHTTPRequestHandler):
         self.send_json({"ok": True})
 
     def activate_ai_provider(self, pid: int):
-        with db() as c:
+        with db_context() as c:
             p = one(c.execute("SELECT * FROM ai_providers WHERE id=?", (pid,)))
             if not p:
                 return self.notfound()
@@ -3384,7 +3435,7 @@ class H(BaseHTTPRequestHandler):
 
     def test_ai_provider(self, pid: int, x):
         kind = x.get("kind") or "text"
-        with db() as c:
+        with db_context() as c:
             p = one(c.execute("SELECT * FROM ai_providers WHERE id=?", (pid,)))
             if not p:
                 return self.notfound()
@@ -3396,7 +3447,7 @@ class H(BaseHTTPRequestHandler):
             model = p["text_model"]
         key = p.get("text_api_key")
         if p.get("api_key_id"):
-            with db() as c:
+            with db_context() as c:
                 saved = one(c.execute("SELECT api_key FROM ai_api_keys WHERE id=?", (p["api_key_id"],)))
             key = saved.get("api_key") if saved else None
         res = test_openai_server(base, model, vision=(kind == "vision"), api_key=key, reasoning_effort=p.get("reasoning_effort"))
@@ -3449,13 +3500,13 @@ class H(BaseHTTPRequestHandler):
         content = x.get("content") or ""
         typ = x.get("artifact_type") or "markdown"
         mime = {"markdown": "text/markdown", "json": "application/json", "csv": "text/csv"}.get(typ, "text/plain")
-        with db() as c:
+        with db_context() as c:
             cur = c.execute("INSERT INTO generated_artifacts(title,artifact_type,content,mime_type,person_ids_json,source_refs_json) VALUES(?,?,?,?,?,?)", (title, typ, content, mime, json.dumps(x.get("person_ids") or []), json.dumps(x.get("source_refs") or [])))
             c.commit()
         self.send_json({"ok": True, "id": cur.lastrowid})
 
     def artifact(self, aid: int):
-        with db() as c:
+        with db_context() as c:
             a = one(c.execute("SELECT * FROM generated_artifacts WHERE id=?", (aid,)))
         if not a:
             return self.notfound()

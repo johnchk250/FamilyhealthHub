@@ -7,7 +7,7 @@ from datetime import date, datetime
 from lifecycle import TEST, LifecycleError
 from services.record_state import current_record_clause_for_connection, is_voided
 from services.intents import (
-    action_reference_date, auto_satisfy_action, auto_cancel_action, infer_action_intent, normalize_text,
+    action_evidence_is_valid, action_reference_date, auto_satisfy_action, auto_cancel_action, infer_action_intent, normalize_text,
     refresh_action_metadata, test_match_score,
 )
 
@@ -18,10 +18,9 @@ def normalize_test_name(value: str | None) -> str:
 
 
 def _result_predates_task(c: sqlite3.Connection, action: dict, result_date: str | None) -> bool:
-    if not result_date:
-        return False
-    reference = action_reference_date(c, action)
-    return bool(reference and result_date[:10] < reference[:10])
+    return not action_evidence_is_valid(
+        c, action, evidence_type="test", evidence_id=0, evidence_date=result_date,
+    )
 
 
 def _ensure_action_intent(c: sqlite3.Connection, action: dict) -> dict:

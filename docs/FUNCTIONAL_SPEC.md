@@ -147,7 +147,7 @@ When a proposal is accepted, the application:
 
 ## 8. Gated conversational correction
 
-A user may instruct the AI at the clinical level rather than naming database fields. Change planning can create/update/resolve records, repair wrong record types, merge duplicates, link/unlink related records, or void/restore erroneous rows. The plan is inert until approved. Approval applies the coherent change atomically through the same Clinical State Engine used by document/proposal writes, then runs pending-state reconciliation automatically.
+A user may instruct the AI at the clinical level rather than naming database fields. Change planning can create/update/resolve/schedule records, repair wrong record types, merge duplicates, link/unlink related records, or void/restore erroneous rows. Relative action timing such as “after two months” is compiled by the application into a canonical due date. Scheduling is a lifecycle-aware command that can explicitly reopen a terminal action before placing it in scheduled state. The plan is inert until approved. Approval applies the coherent change atomically through the same Clinical State Engine used by document/proposal writes, then runs pending-state reconciliation automatically.
 
 Reclassification/merge/void are preservation-oriented: prior rows remain available to audit/mutation history but do not compete in current clinical projections. Original document content is never rewritten to match a later correction.
 

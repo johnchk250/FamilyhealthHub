@@ -1004,6 +1004,15 @@ def initialize() -> list[str]:
         except Exception as exc:
             notes.append(f"Visit/document/medication task reconciliation was skipped safely: {exc}")
         try:
+            from services.intents import repair_invalid_auto_satisfactions
+            repaired_stats = repair_invalid_auto_satisfactions(c)
+            if repaired_stats.get("repaired"):
+                notes.append(
+                    f"Reopened {repaired_stats['repaired']} historical task(s) whose automatic completion evidence was earlier than the scheduled intent."
+                )
+        except Exception as exc:
+            notes.append(f"Historical auto-completion repair was skipped safely: {exc}")
+        try:
             from services.clinical_state import backfill_legacy_investigation_actions
             v5_stats = backfill_legacy_investigation_actions(c)
             if v5_stats.get("materialized"):

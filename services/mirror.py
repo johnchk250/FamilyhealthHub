@@ -75,7 +75,7 @@ def get_mirror_config() -> dict[str, Any]:
     auto_sync = False
     last_synced = None
     try:
-        with core.db.connect() as conn:
+        with core.db.transaction() as conn:
             rows = conn.execute(
                 "SELECT key, value FROM app_meta WHERE key IN ('cloud_mirror_path', 'cloud_mirror_auto_sync', 'cloud_mirror_last_synced')"
             ).fetchall()
@@ -113,7 +113,7 @@ def set_mirror_config(path: Optional[str] = None, auto_sync: Optional[bool] = No
         except Exception as e:
             raise ValueError(f"Cannot write to mirror folder: {e}")
 
-    with core.db.connect() as conn:
+    with core.db.transaction() as conn:
         conn.execute(
             "INSERT INTO app_meta(key, value) VALUES('cloud_mirror_path', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (new_path,),
@@ -130,7 +130,7 @@ def set_mirror_config(path: Optional[str] = None, auto_sync: Optional[bool] = No
 def record_last_sync_time():
     now_iso = datetime.now().isoformat()
     try:
-        with core.db.connect() as conn:
+        with core.db.transaction() as conn:
             conn.execute(
                 "INSERT INTO app_meta(key, value) VALUES('cloud_mirror_last_synced', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (now_iso,),
