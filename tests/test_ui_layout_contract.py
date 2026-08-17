@@ -1,0 +1,65 @@
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+APP_JS = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+CSS = (ROOT / "static" / "style.css").read_text(encoding="utf-8")
+INDEX = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+
+
+def test_patient_overview_uses_independent_column_flow():
+    assert 'class="overview-columns"' in APP_JS
+    assert 'class="overview-column overview-column-left"' in APP_JS
+    assert 'class="overview-column overview-column-right"' in APP_JS
+    assert 'overview-primary-grid' not in APP_JS
+    assert 'overview-secondary-grid' not in APP_JS
+
+
+def test_narrow_components_are_container_responsive():
+    for token in (
+        'container:problem-card / inline-size',
+        'container:document-list / inline-size',
+        'container:record-card / inline-size',
+        '@container problem-card',
+        '@container document-list',
+        '@container record-card',
+    ):
+        assert token in CSS
+
+
+def test_forms_use_available_space_instead_of_fixed_column_counts():
+    assert '.form-grid{grid-template-columns:repeat(auto-fit' in CSS
+    assert '.form-grid-3{grid-template-columns:repeat(auto-fit' in CSS
+
+
+def test_inbox_does_not_put_documents_below_a_shared_height_pair():
+    assert 'class="inbox-columns"' in APP_JS
+    assert 'class="inbox-documents"' in APP_JS
+
+
+def test_static_cache_token_advances_with_layout_contract():
+    assert INDEX.count('2.3.2-medcourse4') == 2
+
+
+def test_medication_course_flow_is_first_class_ui_not_generic_editing():
+    assert 'openMedicationCourseModal' in APP_JS
+    assert '/api/medications/bulk-lifecycle' in APP_JS
+    assert 'Finish / update course' in APP_JS
+    assert 'No separate reason is required for normal course completion.' in APP_JS
+    assert '.med-course-group' in CSS
+    assert 'await api(`/api/person/${pid}?_=${Date.now()}`)' in APP_JS
+    assert 'class=\"med-course-row' in APP_JS
+    assert 'class=\"med-course-input\" type=\"checkbox\"' in APP_JS
+    assert 'ensureMedicationCoursePickerStyles()' in APP_JS
+    assert 'medCourseRuntimeStylesV3' in APP_JS
+    assert '.med-course-input{appearance:auto' in CSS
+    assert '.med-course-list{display:block;height:auto' in CSS
+    assert 'overflow:visible!important' in APP_JS
+    assert 'med-course-choice' not in APP_JS
+
+
+def test_medication_tab_keeps_current_rows_visible_and_collapses_history():
+    assert "const CURRENT_MEDICATION_STATUSES=new Set(['active','needs_confirmation','on_hold'])" in APP_JS
+    assert 'd.medications.filter(isCurrentMedication)' in APP_JS
+    assert 'medicationHistoryHTML(historicalMedications)' in APP_JS
+    assert '<details class="medication-history-drawer">' in APP_JS
+    assert 'completed, discontinued, or historical' in APP_JS

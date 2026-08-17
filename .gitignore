@@ -1,0 +1,45 @@
+# Python caches and test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Virtual environments and local tooling
+.venv/
+venv/
+env/
+.env
+.env.*
+!.env.example
+
+# Local application data and sensitive health records
+health.db
+*.db
+*.sqlite
+*.sqlite3
+medical_files/
+user_data/
+backups/
+mirror/
+artifacts/
+logs/
+*.log
+*.bak
+*.zip
+
+# Build and packaging output
+build/
+dist/
+*.spec
+InstallerOutput/
+
+# IDE and OS files
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
+

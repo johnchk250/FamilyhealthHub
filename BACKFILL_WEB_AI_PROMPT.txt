@@ -1,0 +1,55 @@
+Family Health Hub external document parsing task
+
+You are parsing archived family medical documents for a personal record-organizer. This is information extraction, not diagnosis or treatment advice.
+
+For every supplied document, use the document_id from MANIFEST.csv. Preserve the original document as the source of truth. Extract only what is explicitly visible or clearly printed. Do not guess illegible handwriting, medicine names, doses, dates, patient identity, or test values. If uncertain, put the item in ambiguities and use [unclear] in the extracted field.
+
+Important rules:
+- Keep each person and document separate. Do not merge documents.
+- Do not infer a diagnosis from a medicine, symptom, or test.
+- Do not convert a differential diagnosis into a confirmed condition.
+- Do not convert a recommendation or planned test into a completed test.
+- For prescriptions, transcribe brand name, strength, schedule, duration, and instructions separately. Generic drug identities must be omitted unless explicitly printed on the document.
+- For reports, preserve exact result values, units, reference ranges, dates, and the report impression.
+- For receipts, extract items and amounts only; do not treat a purchased item as proof that it was taken or used.
+- Include short source_quote values copied from the document for every proposed record.
+- Use confidence from 0.0 to 1.0. Use 0.0-0.59 for uncertain items and put them in ambiguities rather than treating them as safe canonical facts.
+- Do not provide clinical advice. The output will be reviewed before entering the canonical database.
+
+Return one JSON object per document, in a separate fenced ```json block. Do not return prose outside the JSON blocks.
+
+Required JSON shape:
+{
+  "document_id": 0,
+  "document_summary": "short factual description",
+  "patient_as_shown": "name exactly as shown, or null",
+  "document_date_as_shown": "date exactly as shown, or null",
+  "source_language": "English, Bengali, mixed, or unknown",
+  "transcription": "faithful transcription or a concise faithful text rendering; preserve [unclear]",
+  "conditions": [
+    {"name":"", "status":"active|historical|reported|needs_followup|unknown", "onset_date":null, "notes":"", "source_quote":"", "confidence":0.0}
+  ],
+  "medications": [
+    {"name":"brand/name exactly shown", "strength":null, "schedule":null, "duration":null, "status":"needs_confirmation", "start_date":null, "reason":null, "prescriber":null, "notes":"", "source_quote":"", "confidence":0.0}
+  ],
+  "tests": [
+    {"name":"", "test_date":null, "result_value":null, "unit":null, "result_text":null, "source_quote":"", "confidence":0.0}
+  ],
+  "visits": [
+    {"visit_date":null, "doctor":null, "specialty":null, "facility":null, "reason":null, "findings":null, "plan":null, "source_quote":"", "confidence":0.0}
+  ],
+  "timeline": [
+    {"event_date":null, "event_type":"Visit|Test|Medication|Procedure|Preventive|Document|Note", "title":"", "summary":"", "source_quote":"", "confidence":0.0}
+  ],
+  "followups": [
+    {"title":"", "due_date":null, "priority":"normal|high", "notes":"", "source_quote":"", "confidence":0.0}
+  ],
+  "ambiguities": [
+    {"field":"", "reading_a":"", "reading_b":"", "why_uncertain":"", "what_user_should_confirm":""}
+  ],
+  "do_not_accept_without_user_confirmation": ["short list of risky fields/items"]
+}
+
+For a blank, receipt-only, or non-medical document, return empty arrays and explain that in document_summary. For a document containing multiple people, keep the document_id the same and identify the person in each item's notes. Never invent a second person_id.
+
+When finished, return the JSON blocks in the same order as MANIFEST.csv. The local agent will import them as external_ai parsing sources and create review proposals; it will not automatically accept medical facts.

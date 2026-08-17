@@ -1,0 +1,17 @@
+FAMILY HEALTH HUB 2.3 — QUICK START (WINDOWS)
+
+1. Extract this folder.
+2. Double-click INSTALL.cmd.
+3. Launch “Family Health Hub” from Desktop/Start Menu.
+4. If you have old v1 data: close the app → run IMPORT_FROM_V1.cmd.
+5. Optional local AI: run SETUP_AI_COMPACT.cmd once.
+6. In the app: People → add family members/relationships.
+7. Inbox → upload ORIGINAL records. For hard handwriting, attach/paste a companion transcription too.
+8. Document page → Native Text or Vision → Structured Extraction → REVIEW proposals.
+9. Ask Health Hub → select people → ask for a comparison, summary, clinician brief, dataset, or AI handoff.
+10. Settings → Backup now.
+
+Normal app use does NOT need a visible Command Prompt.
+AI is optional and, after the models are downloaded, runs locally on your PC.
+
+Full details: README_SETUP.md
