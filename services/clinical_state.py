@@ -1103,3 +1103,49 @@ def reconcile_person_state(c: sqlite3.Connection, person_id: int, *, actor: str 
         except Exception:
             pass
     return stats
+
+
+def validate_mutation_target(conn, person_id: int, entity_type: str, record_id: int = None):
+    """Validate that mutation targets exist and belong to the specified person."""
+    valid_tables = {
+        "condition": "conditions",
+        "medication": "medications",
+        "investigation": "investigations",
+        "visit": "visits",
+        "action": "actions"
+    }
+    table = valid_tables.get(entity_type)
+    if not table:
+        return False, f"Invalid entity_type '{entity_type}'"
+    
+    if record_id is not None:
+        try:
+            row = conn.execute(f"SELECT id, person_id FROM {table} WHERE id = ?", (record_id,)).fetchone()
+            if not row:
+                return False, f"Record ID {record_id} does not exist in {table}"
+            if row[1] != person_id:
+                return False, f"Record ID {record_id} belongs to person {row[1]}, not target person {person_id}"
+        except Exception as e:
+            return False, f"Target validation error: {str(e)}"
+            
+    return True, "Valid"
+
+def resolve_entity_ambiguity(candidates: list, user_prompt: str = "") -> dict:
+    """Detects ambiguous entity matches to prevent forced arbitrary updates."""
+    if not candidates or len(candidates) <= 1:
+        return {"needs_clarification": False}
+    
+    top_score = candidates[0].get("match_score", 0)
+    runners_up = [c for c in candidates[1:] if abs(c.get("match_score", 0) - top_score) < 0.05]
+    
+    if runners_up:
+        options = [
+            {"id": c.get("id"), "label": c.get("display_name") or c.get("name", "Unknown")}
+            for c in [candidates[0]] + runners_up
+        ]
+        return {
+            "needs_clarification": True,
+            "reason": "Multiple matching records found with similar relevance.",
+            "candidates": options
+        }
+    return {"needs_clarification": False}

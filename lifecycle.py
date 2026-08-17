@@ -120,3 +120,18 @@ ACTION_STATUSES = frozenset(ACTION.states)
 MEDICATION_STATUSES = frozenset(MEDICATION.states)
 TEST_STATUSES = frozenset(TEST.states)
 CONDITION_STATUSES = frozenset(CONDITION.states)
+
+
+def tombstone_superseded_corrections(conn, person_id: int, entity_type: str, subject_key: str):
+    """Deactivate clinical_corrections overlay entries when canonical data supersedes them."""
+    if not subject_key:
+        return
+    conn.execute(
+        """
+        UPDATE clinical_corrections
+        SET is_active = 0, status = 'superseded', updated_at = CURRENT_TIMESTAMP
+        WHERE person_id = ? AND entity_type = ? AND is_active = 1
+          AND (lower(subject) = lower(?) OR instr(lower(?), lower(subject)) > 0)
+        """,
+        (person_id, entity_type, subject_key, subject_key)
+    )
