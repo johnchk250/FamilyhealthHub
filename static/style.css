@@ -554,16 +554,18 @@ button:disabled,.btn[aria-disabled="true"]{opacity:.55;cursor:not-allowed;filter
 .problem-card,.attention-card{container-type:inline-size}
 
 /* Tasks: actions move below text so half-width panels never collapse into vertical strings */
-.task-row{grid-template-columns:36px minmax(0,1fr);gap:10px 12px;padding:14px 2px;align-items:start}
+.task-row{grid-template-columns:36px minmax(0,1fr);gap:10px 12px;padding:14px 2px;align-items:start;min-width:0;max-width:100%;overflow:hidden}
 .task-row.overdue,.task-row.due-today,.task-row.due-soon{padding-left:9px}
-.task-main{min-width:0}
-.task-title-line{line-height:1.4}
-.task-title-line b{min-width:0;overflow-wrap:anywhere}
-.task-meta,.task-why,.task-hint,.task-note,.outcome-note,.evidence-note{line-height:1.5}
-.task-controls{grid-column:2;display:flex;justify-content:flex-start;align-items:center;gap:5px;flex-wrap:wrap;margin-top:1px;padding-top:8px;border-top:1px solid #edf1f2}
-.task-source-btn{max-width:100%;white-space:normal;text-align:left;line-height:1.35;overflow-wrap:anywhere}
-.task-result-banner{line-height:1.5}
-.task-state{margin-top:1px}
+.task-main{min-width:0;max-width:100%;overflow:hidden}
+.task-title-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap;line-height:1.4;min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+.task-title-line b{min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+.task-meta,.task-why,.task-hint,.task-note,.outcome-note,.evidence-note{line-height:1.5;min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+.task-controls{grid-column:2;display:flex;justify-content:flex-start;align-items:center;gap:5px;flex-wrap:wrap;margin-top:1px;padding-top:8px;border-top:1px solid #edf1f2;min-width:0;max-width:100%}
+.task-source{margin-top:4px;min-width:0;max-width:100%;overflow:hidden}
+button.task-source-btn{max-width:100% !important;white-space:normal !important;text-align:left !important;line-height:1.35 !important;overflow-wrap:anywhere !important;word-break:break-word !important;word-wrap:break-word !important;display:inline-block !important;height:auto !important;min-height:28px !important;padding:6px 10px !important}
+button.task-source-btn:hover{background:#dfefe8;border-color:#b9d5c9;color:#1e4f40}
+.task-result-banner{line-height:1.5;min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+.task-state{margin-top:1px;flex-shrink:0}
 
 /* Person overview panels — independent heights, coherent card language */
 .overview-primary-grid{align-items:start}
@@ -1178,4 +1180,47 @@ input[type="checkbox"],input[type="radio"]{width:auto;max-width:none;padding:0}
 @media(max-width:720px){
   .search-page-controls .search-controls-grid{grid-template-columns:1fr}
   .search-results{max-height:62vh}
+}
+/* ========================================================================
+   GLOBAL TEXT OVERFLOW SAFETY NET
+   Prevents long unbroken user strings (document titles, doctor names,
+   prescriptions, notes, visit findings, timeline summaries, task titles)
+   from causing horizontal overflow. Covers all card/row/grid children
+   and buttons that render user content, without changing toolbar buttons
+   that should stay nowrap.
+   ======================================================================== */
+.card, .record-card, .visit-card, .event, .person-card, .task-row, .task-main, .doc-row, .clinical-item, .source-card, .exception-card, .verified-drawer, .change-operation, .provider-card, .backup-row, .mirror-rev-row, .overview-panel, .backup-card, .mirror-hub-card, .modal, .modal-body, .search-result-card, .backup-table-card, .mirror-hub-card, .api-key-manager {
+  min-width:0;
+  max-width:100%;
+  overflow-wrap:anywhere;
+  word-break:break-word;
+}
+.task-title-line, .task-meta, .task-why, .task-hint, .task-note, .outcome-note, .evidence-note, .task-result-banner, .doc-title, .doc-meta, .clinical-title, .clinical-note, .record-value, .visit-card p, .event p, .person-card .small, .source-text, .source-notes, .exception-reason, .proposal-json, .verified-table td, .change-plan-summary, .md-content, .chat-text, .chat-bubble, .backup-row-name, .mirror-rev-name, .provider-desc, .provider-meta, .ai-session-item b, .ai-session-item span, .search-title, .search-meta, .search-snippet, .backup-row-meta, .mirror-rev-meta, .task-source, .task-source-btn, .quick-chip {
+  overflow-wrap:anywhere;
+  word-break:break-word;
+  min-width:0;
+  max-width:100%;
+}
+pre, code, .source-text, .chat-bubble pre, .md-content code, .revision-diff pre, .proposal-audit pre, .json-editor, .source-notes {
+  white-space:pre-wrap;
+  word-break:break-word;
+  overflow-wrap:anywhere;
+  max-width:100%;
+  overflow-x:auto;
+}
+a, .task-source-btn, button.quick-chip {
+  overflow-wrap:anywhere;
+  word-break:break-word;
+}
+/* Buttons that render user-generated labels must wrap; toolbar buttons stay nowrap */
+button.task-source-btn, button.quick-chip, .provider-footer button, .mirror-rev-actions button, .backup-row-actions button, .task-controls button, .doc-actions button, .source-actions button, .clinical-item-actions button, .record-card-actions button {
+  white-space:normal !important;
+  overflow-wrap:anywhere !important;
+  word-break:break-word !important;
+  max-width:100% !important;
+}
+/* Ensure flex/grid children can shrink to avoid overflow */
+.task-row > *, .doc-row > *, .clinical-item > *, .record-card-head > *, .visit-card-head > *, .source-head > *, .backup-row > *, .mirror-rev-row > *, .search-result-card > *, .provider-head > *, .mirror-hub-head > * {
+  min-width:0;
+  max-width:100%;
 }
