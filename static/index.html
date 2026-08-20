@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self';">
 <title>Family Health Hub</title>
  <link rel="stylesheet" href="/static/style.css?v=2.3.2-medcourse4">
 </head>
@@ -45,7 +46,7 @@
   </section>
 </div>
 <div id="moreSheet" hidden>
-  <div class="more-sheet-backdrop" onclick="toggleMore(false)"></div>
+  <div class="more-sheet-backdrop" data-action="closeMore"></div>
   <div class="more-sheet-panel" role="dialog" aria-label="More menu">
     <div class="more-sheet-title">More</div>
     <button data-view="backup"><span class="nav-ico" aria-hidden="true" data-ico="backup"></span> Backup &amp; Restore</button>
@@ -54,6 +55,7 @@
   </div>
 </div>
 <div id="modalRoot"></div>
+ <script src="/static/core.js?v=2.3.2-medcourse4"></script>
  <script src="/static/app.js?v=2.3.2-medcourse4"></script>
 </body>
 </html>

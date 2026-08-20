@@ -163,13 +163,13 @@ The application automatically keeps the five newest managed backup files in the 
 
 ### Schema upgrade
 
-On the first startup that detects an older schema, `init_db.initialize()` creates a `pre_schema_v5_<timestamp>_health.db` copy before additive migration. Existing IDs and rows should be preserved.
+On the first startup that detects an older schema, `init_db.initialize()` creates a `pre_schema_v7_<timestamp>_health.db` copy before additive migration. Existing IDs and rows should be preserved.
 
 After upgrading:
 
 - inspect Settings → Backups;
 - verify several people, documents, medications, tests, and actions;
-- confirm the schema version is `5` in system status;
+- confirm the schema version is `7` in system status;
 - keep the pre-upgrade database until validation is complete.
 
 Detailed rollback guidance is also in [`PATCH_UPGRADE.md`](../PATCH_UPGRADE.md).

@@ -13,6 +13,7 @@ from typing import Any, Optional
 
 import core.db
 import init_db
+from core.version import APP_VERSION
 from storage import BACKUPS, DATA_HOME, DB_PATH, MEDICAL
 from services.backup import (
     create_backup as create_zip_backup,
@@ -216,7 +217,7 @@ def _should_rotate_revision(mirror_dir: Path, force: bool = False) -> bool:
     return age_minutes >= MIN_REVISION_AGE_MINUTES
 
 
-def sync_mirror(target_path: Optional[str] = None, force: bool = False, app_version: str = "2.1.0") -> dict[str, Any]:
+def sync_mirror(target_path: Optional[str] = None, force: bool = False, app_version: str = APP_VERSION) -> dict[str, Any]:
     """
     Executes an incremental synchronization of the live vault to the configured mirror directory:
     1. Pre-sync SQLite integrity gate on live database.
@@ -498,7 +499,7 @@ def restore_from_mirror(
     mirror_path: Optional[str] = None,
     revision_file: Optional[str] = None,
     create_snapshot: bool = True,
-    app_version: str = "2.1.0",
+    app_version: str = APP_VERSION,
 ) -> dict[str, Any]:
     """
     Safely restores the live health vault from the mirror folder or a specific historical database revision:

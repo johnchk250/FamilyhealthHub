@@ -53,7 +53,7 @@ Updating/replacing application code therefore does not require keeping the datab
 
 ### Upgrading an existing Family Health Hub vault to 2.3
 
-Close the app and run this package's **`INSTALL.cmd`**. The installer replaces only application code. Before schema v6 is applied, the upgrader creates a one-time SQLite copy under `%LOCALAPPDATA%\FamilyHealthHub\backups`, then performs additive migrations and conservative reconciliation that preserve existing records and IDs. See **`PATCH_UPGRADE.md`** for migration details and rollback steps.
+Close the app and run this package's **`INSTALL.cmd`**. The installer replaces only application code. Before the current schema v7 migration is applied, the upgrader creates a one-time SQLite copy under `%LOCALAPPDATA%\FamilyHealthHub\backups`, then performs additive migrations and conservative reconciliation that preserve existing records and IDs. `PATCH_UPGRADE.md` documents the earlier v6 upgrade; current schema details are in `docs/DATA_MODEL.md` and `docs/OPERATIONS.md`.
 
 ---
 

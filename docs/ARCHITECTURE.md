@@ -69,7 +69,7 @@ This file is currently both controller and application service. It is the larges
 
 - `storage.py` computes application and vault paths.
 - `core/db.py` provides SQLite connections with row factories, foreign keys, and WAL mode.
-- `init_db.py` owns schema creation, additive migrations, FTS triggers, seeded AI providers, and schema version `5`.
+- `init_db.py` owns schema creation, additive migrations, FTS triggers, seeded AI providers, and schema version `7`.
 
 There is no ORM or repository layer. Most queries are raw SQL embedded in `app.py`, `document_pipeline.py`, or service modules.
 
@@ -83,7 +83,7 @@ Schema v5 adds three central domain modules:
 - `services/clinical_state.py` is the domain-safe canonical mutation gateway and runs downstream reconciliation.
 - `services/relations.py` / `services/record_state.py` preserve cross-record representation history and current-vs-historical visibility.
 
-`app.py` remains the HTTP/orchestration boundary, but canonical writes initiated by proposal acceptance, manual correction, and gated AI changes are routed through the clinical-state service rather than maintaining independent raw-field semantics.
+`app.py` remains the HTTP/orchestration boundary, but shared version/security/error primitives live in `core/`, typed search lives in `services/search.py`, and durable background-job snapshots live in `services/extraction_jobs.py`. Canonical writes initiated by proposal acceptance, manual correction, and gated AI changes are routed through the clinical-state service rather than maintaining independent raw-field semantics.
 
 ### `document_pipeline.py`
 
@@ -120,7 +120,7 @@ Provides the OpenAI-compatible client, the local Codex App Server JSONL bridge, 
 
 ### `static/`
 
-The frontend is a no-build vanilla JavaScript SPA. `static/app.js` contains navigation, API calls, HTML rendering, forms, modals, extraction polling, AI workspace behavior, and backup/mirror controls. `style.css` contains all styling. The home dashboard reads `/api/dashboard` from the live vault on every entry, then rechecks it every 15 seconds while visible and on window focus, so the installed app's homepage reflects changes made by another app window or local API client without a manual navigation refresh. Person cards and person headers use a derived summary from current structured conditions and active clinical corrections; the legacy `persons.overview` narrative is fallback-only and cannot override a correction.
+The frontend is a no-build vanilla JavaScript SPA. `static/core.js` owns authenticated API calls, escaping, Markdown URL policy, and the allowlisted delegated-action dispatcher. `static/app.js` contains navigation, rendering, forms, modals, extraction polling, AI workspace behavior, and backup/mirror controls. `style.css` contains all styling. A CSP disallows inline scripts; generated markup contains data actions rather than executable event attributes. The home dashboard reads `/api/dashboard` from the live vault on every entry, then rechecks it every 15 seconds while visible and on window focus, so the installed app's homepage reflects changes made by another app window or local API client without a manual navigation refresh. Person cards and person headers use a derived summary from current structured conditions and active clinical corrections; the legacy `persons.overview` narrative is fallback-only and cannot override a correction.
 
 ### `services/backup.py` and `services/mirror.py`
 
@@ -183,7 +183,7 @@ The default Windows location is `%LOCALAPPDATA%\FamilyHealthHub`. `FHH_DATA_HOME
 
 ## 7. Concurrency model
 
-The server accepts concurrent requests through `ThreadingHTTPServer`. Long-running document extraction and unified analysis run in daemon threads created by `app.py`. Job state is stored in the process-local `EXTRACTION_JOBS` dictionary and guarded by an `RLock`.
+The server accepts concurrent requests through `ThreadingHTTPServer`. Long-running document extraction and unified analysis run in daemon threads created by `app.py`. Live thread/cancellation objects remain in the process-local `EXTRACTION_JOBS` dictionary behind an `RLock`, while every serializable job snapshot is persisted in SQLite through `services/extraction_jobs.py`.
 
 Auto-mirror synchronization uses a debounced `threading.Timer`. Managed AI runtimes are separate subprocesses protected by an `RLock` and can be stopped when switching between text and vision models.
 
@@ -191,7 +191,7 @@ Implications:
 
 - every request/job should use its own SQLite connection;
 - `app.db()` owns commit/rollback and closes each connection at the context boundary;
-- no extraction job survives process restart;
+- job history survives restart; queued/running snapshots are reconciled to terminal `interrupted` state and are never replayed automatically;
 - multiple writes can contend on SQLite locks;
 - there is no durable queue or worker supervisor;
 - a graceful shutdown does not persist in-flight job state.
@@ -214,10 +214,10 @@ These are safety-relevant and should remain true when refactoring:
 The safest incremental refactor is:
 
 1. Add an explicit `bootstrap()`/`main()` path and remove import-time initialization.
-2. Add a single context-managed database helper that always closes connections.
+2. Continue migrating remaining raw SQLite owners to the context-managed helper that closes connections.
 3. Extract repositories for documents, canonical records, proposals, people, and AI sessions.
 4. Extract application use cases such as `UploadDocument`, `AnalyzeDocument`, `AcceptProposal`, and `RestoreBackup`.
 5. Leave the existing HTTP contract in place while moving handlers to thin controllers.
-6. Persist extraction jobs if restart/retry semantics become necessary.
+6. Add an explicit opt-in retry operation if restartable AI work becomes necessary; never infer replay from an interrupted snapshot.
 
 Avoid a wholesale rewrite: migrations and source-document provenance are higher-risk than the current file layout.

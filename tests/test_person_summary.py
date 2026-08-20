@@ -7,6 +7,7 @@ from tests.support import memory_db
 class PersonSummaryTests(unittest.TestCase):
     def test_active_correction_and_current_conditions_drive_summary(self):
         c = memory_db()
+        self.addCleanup(c.close)
         c.execute("INSERT INTO persons(id,name) VALUES(1,'Momotaz Begum')")
         c.execute("CREATE TABLE clinical_corrections (id INTEGER PRIMARY KEY, person_id INTEGER, corrected_assertion TEXT, status TEXT, updated_at TEXT)")
         c.execute(
@@ -29,6 +30,7 @@ class PersonSummaryTests(unittest.TestCase):
 
     def test_fallback_is_used_when_no_current_structured_data_exists(self):
         c = memory_db()
+        self.addCleanup(c.close)
         c.execute("INSERT INTO persons(id,name) VALUES(1,'Empty Person')")
         c.commit()
         self.assertEqual(build_person_summary(c, 1, fallback="profile text"), "profile text")

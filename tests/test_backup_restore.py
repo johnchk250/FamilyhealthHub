@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -95,7 +96,7 @@ class TestBackupRestore(unittest.TestCase):
 
     def test_create_and_inspect_single_scheme_backup(self):
         # 1. Seed some test data
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             c.execute("INSERT INTO persons(name, relation, is_patient) VALUES(?, ?, 1)", ("Alice Smith", "Self"))
             pid = c.execute("SELECT id FROM persons WHERE name='Alice Smith'").fetchone()[0]
             c.execute(
@@ -145,7 +146,7 @@ class TestBackupRestore(unittest.TestCase):
 
     def test_restore_backup_with_safety_snapshot(self):
         # 1. State A: Alice
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             c.execute("INSERT INTO persons(name, relation, is_patient) VALUES(?, ?, 1)", ("Alice", "Self"))
             c.commit()
 
@@ -153,7 +154,7 @@ class TestBackupRestore(unittest.TestCase):
         backup_a_path = Path(backup_a["path"])
 
         # 2. State B: Add Bob and a new medical file
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             c.execute("INSERT INTO persons(name, relation, is_patient) VALUES(?, ?, 1)", ("Bob", "Brother"))
             c.commit()
 
@@ -172,7 +173,7 @@ class TestBackupRestore(unittest.TestCase):
         # Live vault should now only have Alice
         summary_after = get_live_vault_summary()
         self.assertEqual(summary_after["counts"]["persons"], 1)
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             names = [r[0] for r in c.execute("SELECT name FROM persons").fetchall()]
             self.assertEqual(names, ["Alice"])
 

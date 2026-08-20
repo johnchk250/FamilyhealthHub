@@ -13,11 +13,18 @@ from pathlib import Path
 from typing import Any
 
 from core.db import connect as db_connect
+from core.security import (
+    MAX_ARCHIVE_MEMBER_BYTES,
+    MAX_ARCHIVE_MEMBERS,
+    MAX_ARCHIVE_RATIO,
+    MAX_ARCHIVE_TOTAL_BYTES,
+    contained_path,
+)
+from core.version import APP_VERSION, BACKUP_FORMAT_VERSION
 import init_db
 from storage import BACKUPS, DATA_HOME, DB_PATH, MEDICAL, ensure_dirs
 from services.backup_retention import BACKUP_RETENTION_LIMIT, managed_backup_paths, prune_backups
 
-BACKUP_FORMAT_VERSION = "2.0"
 APP_NAME = "Family Health Hub"
 BACKUP_PREFIX = "FamilyHealthHub_backup_"
 SNAPSHOT_PREFIX = "pre_restore_backup_"
@@ -31,6 +38,17 @@ def _validate_archive_members(zf: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
     is accepted: manifest.json, health.db, and files below medical_files/.
     """
     members = zf.infolist()
+    if len(members) > MAX_ARCHIVE_MEMBERS:
+        raise ValueError("Backup archive contains too many members")
+    total_uncompressed = 0
+    for info in members:
+        if info.file_size > MAX_ARCHIVE_MEMBER_BYTES:
+            raise ValueError("Backup archive member is too large")
+        total_uncompressed += info.file_size
+        if total_uncompressed > MAX_ARCHIVE_TOTAL_BYTES:
+            raise ValueError("Backup archive expands beyond the allowed limit")
+        if info.file_size and (not info.compress_size or info.file_size / info.compress_size > MAX_ARCHIVE_RATIO):
+            raise ValueError("Backup archive has a suspicious compression ratio")
     seen: set[str] = set()
     for info in members:
         name = info.filename
@@ -121,6 +139,7 @@ TRACKED_TABLES = (
     "ai_providers",
     "ai_settings",
     "ai_runs",
+    "extraction_jobs",
     "ai_sessions",
     "ai_messages",
     "generated_artifacts",
@@ -212,7 +231,7 @@ def create_backup(
     target_path: Path | None = None,
     *,
     label: str = "manual_backup",
-    app_version: str = "2.3.1",
+    app_version: str = APP_VERSION,
 ) -> dict[str, Any]:
     """Create a single scheme atomic backup zip archive containing database, files, and manifest."""
     ensure_dirs()
@@ -508,7 +527,7 @@ def restore_backup(
     zip_path: Path,
     *,
     create_snapshot: bool = True,
-    app_version: str = "2.3.1",
+    app_version: str = APP_VERSION,
 ) -> dict[str, Any]:
     """Safely restore vault from a backup archive with automatic rollback snapshot."""
     ensure_dirs()
@@ -637,7 +656,11 @@ def delete_backup(filename: str) -> bool:
     ensure_dirs()
     clean_name = Path(filename).name
     target = (BACKUPS / clean_name).resolve()
-    if not str(target).startswith(str(BACKUPS.resolve())) or not target.exists():
+    try:
+        target = contained_path(BACKUPS, target)
+    except ValueError as exc:
+        raise FileNotFoundError(f"Backup file not found: {filename}") from exc
+    if not target.exists():
         raise FileNotFoundError(f"Backup file not found: {filename}")
 
     target.unlink()

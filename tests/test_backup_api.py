@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+from contextlib import closing
 import json
 import sqlite3
 import tempfile
@@ -69,7 +70,7 @@ class TestBackupAPI(unittest.TestCase):
 
     def _get(self, path: str) -> dict | list | bytes:
         url = f"http://127.0.0.1:{self.port}{path}"
-        req = urllib.request.Request(url)
+        req = urllib.request.Request(url, headers={"X-FHH-Token": self.server.api_token})
         with urllib.request.urlopen(req) as resp:
             content_type = resp.headers.get("Content-Type", "")
             data = resp.read()
@@ -80,13 +81,15 @@ class TestBackupAPI(unittest.TestCase):
     def _post(self, path: str, payload: dict) -> dict:
         url = f"http://127.0.0.1:{self.port}{path}"
         data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+        req = urllib.request.Request(url, data=data, headers={
+            "Content-Type": "application/json", "X-FHH-Token": self.server.api_token,
+        })
         with urllib.request.urlopen(req) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
     def test_backup_api_lifecycle(self):
         # 1. Add sample patient
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             c.execute("INSERT INTO persons(name, relation, is_patient) VALUES(?, ?, 1)", ("Sarah Connor", "Self"))
             c.commit()
 

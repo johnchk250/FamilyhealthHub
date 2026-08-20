@@ -56,6 +56,59 @@ body.ai-active main.ai-page{height:100vh;padding:0;margin:0;max-width:100%}
 .person-check{display:flex;gap:8px;align-items:center;padding:5px 0}.person-check input{width:auto}
 .dataset-wrap{overflow:auto;margin-top:12px}
 
+/* Ask Health Hub workspace polish */
+.ai-sidebar-card{padding:18px 17px;background:linear-gradient(180deg,#ffffff 0%,#fbfdfc 100%)}
+.ai-sidebar-top{align-items:flex-start;margin-bottom:18px}
+.ai-brand-lockup{display:flex;align-items:flex-start;gap:10px;min-width:0}
+.ai-brand-mark{width:31px;height:31px;display:grid;place-items:center;flex:0 0 auto;border-radius:10px;background:linear-gradient(145deg,#2b8068,#164e40);color:#fff;font-size:15px;box-shadow:0 4px 10px rgba(31,107,88,.16)}
+.ai-brand-title{font-size:15px;font-weight:760;line-height:1.2;color:var(--ink)}
+.ai-brand-subtitle{font-size:10px;color:var(--muted);margin-top:3px;line-height:1.35}
+.ai-sidebar-section{padding-top:14px;margin-top:14px;border-top:1px solid #edf1f1}
+.ai-sidebar-section-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.ai-count{min-width:20px;padding:2px 6px;border-radius:99px;text-align:center;background:#eef4f1;color:#39715f;font-size:10px;font-weight:700}
+.ai-select-all{font-size:10px!important;padding:2px 4px!important}
+.ai-context-card{padding:12px;margin-top:16px;border:1px solid #cfe5dc;border-radius:12px;background:linear-gradient(135deg,#f1faf6,#f8fcfa)}
+.ai-context-head{display:flex;align-items:center;gap:8px;color:#1e5746}
+.ai-context-head b{display:block;font-size:12px;line-height:1.2}
+.ai-context-head small{display:block;margin-top:2px;color:#648078;font-size:10px}
+.ai-context-icon{width:24px;height:24px;display:grid;place-items:center;border-radius:8px;background:#d9eee5;color:var(--accent);font-size:13px}
+.ai-context-value{font-size:13px;font-weight:720;color:#183f33;margin-top:11px}
+.ai-context-note{font-size:10px;color:#678178;line-height:1.4;margin-top:3px}
+.ai-people-section{padding-top:13px}
+.ai-no-people{padding:5px 0}
+.ai-format-section{padding-bottom:4px}
+.ai-engine-footer{padding-top:15px}
+.ai-engine-footer .badge{font-size:10px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.ai-conversation-head{min-height:64px;padding:11px 24px;background:rgba(255,255,255,.96);box-shadow:0 1px 0 rgba(20,34,41,.02)}
+.ai-title-wrap{display:flex;align-items:center;gap:10px;min-width:0}
+.ai-title-wrap h2{font-size:15px;margin:0;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ai-title-meta{display:block;font-size:10px;color:var(--muted);margin-top:3px}
+.ai-live-dot{width:8px;height:8px;border-radius:99px;background:#55ad87;box-shadow:0 0 0 4px #e8f5ef;flex:0 0 auto}
+.ai-header-badge{display:inline-flex;align-items:center;gap:5px;padding:5px 9px;border:1px solid #dce8e4;border-radius:99px;background:#f6faf8;color:#477266;font-size:10px;white-space:nowrap}
+.ai-header-badge span{font-size:13px;color:var(--accent)}
+.ai-thread{padding:28px clamp(16px,4vw,56px);background:radial-gradient(circle at 50% 0,#f5fbf8 0%,#f8faf9 44%,#f7f9f9 100%)}
+.ai-empty-chat{width:min(700px,100%);height:auto;min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:28px 8px;margin:auto;text-align:center}
+.ai-empty-icon{width:52px;height:52px;display:grid;place-items:center;border-radius:17px;background:linear-gradient(145deg,#2b8068,#164e40);color:#fff;font-size:24px;box-shadow:0 9px 22px rgba(31,107,88,.18);margin-bottom:3px}
+.ai-empty-kicker{font-size:10px;text-transform:uppercase;letter-spacing:.13em;font-weight:760;color:var(--accent)}
+.ai-empty-chat>b{font-size:22px;line-height:1.2;letter-spacing:-.025em;color:#16382e}
+.ai-empty-chat>span{max-width:560px;font-size:13px;line-height:1.58;color:#63756f}
+.ai-empty-prompts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;width:100%;margin-top:18px;text-align:left}
+.ai-empty-prompts button{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0;padding:12px;border:1px solid #dce8e3;border-radius:12px;background:rgba(255,255,255,.88);color:var(--ink);cursor:pointer;transition:border-color .15s,box-shadow .15s,transform .15s}
+.ai-empty-prompts button:hover{border-color:#91c5b1;box-shadow:0 5px 15px rgba(31,107,88,.09);transform:translateY(-1px)}
+.ai-empty-prompts button>span{width:23px;height:23px;display:grid;place-items:center;border-radius:7px;background:#e8f4ef;color:var(--accent);font-size:14px}
+.ai-empty-prompts strong{font-size:11px;line-height:1.25;color:#1d493b}
+.ai-empty-prompts small{font-size:10px;line-height:1.3;color:var(--muted)}
+.ai-composer{padding:13px 24px 16px;background:#fff;border-top:1px solid #e4ebea}
+.ai-composer-label{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:8px}
+.ai-composer-label b{display:block;font-size:12px;color:#214438}
+.ai-composer-label span{display:block;margin-top:2px;font-size:10px;color:var(--muted)}
+.ai-composer-hint{white-space:nowrap;color:#538071!important;margin-top:0!important}
+.ai-composer textarea{min-height:74px;padding:11px 12px;border-color:#cadbd5;background:#fbfdfc}
+.ai-composer textarea::placeholder{color:#83948e}
+.ai-send-btn{min-width:86px}
+@media(max-width:860px){.ai-empty-prompts{grid-template-columns:1fr}.ai-empty-chat{padding-top:12px;padding-bottom:20px}.ai-context-card{margin-top:10px}.ai-sidebar-top{margin-bottom:12px}}
+@media(max-width:720px){.ai-conversation-head{padding:10px 14px;min-height:58px}.ai-header-badge{display:none}.ai-thread{padding:20px 14px}.ai-empty-chat>b{font-size:19px}.ai-empty-prompts{margin-top:14px}.ai-composer{padding:11px 12px 13px}.ai-composer-label{display:block}.ai-composer-hint{display:none!important}.ai-brand-subtitle{display:none}}
+
 .task-state{width:32px;height:32px;border:1px solid #b9c8ce;border-radius:10px;display:grid;place-items:center;color:var(--accent);font-weight:750;background:#fff}.task-state.terminal{background:var(--okbg);border-color:#cce4d7;color:var(--ok)}.task-controls{display:flex;gap:4px;align-items:flex-start;flex-wrap:wrap;justify-content:flex-end}.outcome-note{margin-top:5px;color:#5d4b19}.evidence-note{margin-top:4px;color:#285d4c}.action-history{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}.action-history summary{cursor:pointer}.action-history-row{padding:9px 0;border-bottom:1px solid var(--line)}.action-history-row:last-child{border-bottom:0}.badge.deferred,.badge.scheduled{background:var(--warnbg);color:var(--warn)}.badge.cancelled,.badge.declined,.badge.superseded,.badge.historical_order{background:#f1f1f1;color:#666}@media(max-width:720px){.task-row{grid-template-columns:34px 1fr}.task-controls{grid-column:2;justify-content:flex-start}}
 
 /* AI Providers Management */

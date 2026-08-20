@@ -37,7 +37,7 @@ def test_inbox_does_not_put_documents_below_a_shared_height_pair():
 
 
 def test_static_cache_token_advances_with_layout_contract():
-    assert INDEX.count('2.3.2-medcourse4') == 2
+    assert INDEX.count('2.3.2-medcourse4') == 3
 
 
 def test_medication_course_flow_is_first_class_ui_not_generic_editing():

@@ -22,7 +22,7 @@ The application handles highly sensitive health information. Treat the machine, 
 
 ### Local UI to local server
 
-The pywebview/browser communicates with a loopback HTTP server. There is no authentication or authorization layer. Any local process that discovers or can access the port may be able to call read and write endpoints.
+The pywebview/browser communicates with a loopback HTTP server. Each server instance creates a random capability supplied to the launched UI in the URL fragment. The UI exchanges it for an `HttpOnly`, `SameSite=Strict` session; health-data APIs, originals, artifacts, exports, and backup downloads reject requests without the session or explicit capability header. Protected routes validate the active loopback `Host`, and state-changing requests reject hostile `Origin` values.
 
 ### Application to filesystem
 
@@ -41,6 +41,10 @@ Backup ZIPs may be uploaded through the UI and restored. They should be treated 
 ## 4. Current controls
 
 - HTTP server binds to `127.0.0.1`, not all network interfaces.
+- Protected routes require a per-process capability/session, and the fragment is removed after bootstrap.
+- Frontend-generated markup uses an allowlisted delegated-action dispatcher under a CSP that disallows inline scripts.
+- Responses add CSP, `nosniff`, same-origin framing/resource, and no-referrer headers.
+- JSON/document/backup request bodies and imported ZIP expansion are bounded.
 - Application data is separated from replaceable application code.
 - Original file paths are derived from sanitized person/title components during normal upload.
 - Document serving and backup download attempt to restrict paths to their intended roots.
@@ -56,15 +60,15 @@ Backup ZIPs may be uploaded through the UI and restored. They should be treated 
 
 ## 5. Current limitations and risks
 
-### No local API authentication
+### Capability boundary is not host isolation
 
-The API can create, edit, delete, restore, and configure data without a token. Loopback binding reduces exposure but does not protect against a malicious or compromised local process.
+The capability blocks unsolicited browser-origin access and accidental calls to a discovered port. It is not a defense against a fully compromised process running as the same Windows user, which may inspect browser/process memory or the local vault.
 
 Do not expose the port through a reverse proxy, firewall rule, LAN binding, or remote desktop workflow without adding authentication and authorization.
 
-### Credentials are stored and returned as application data
+### Credentials remain stored as application data
 
-AI provider keys are stored in SQLite and provider/settings endpoints currently return provider rows/settings to the frontend. This is convenient for a single-user preview but not an appropriate secret-management design for a hardened release.
+AI provider keys are stored in SQLite. Provider/settings endpoints return only configuration and masked/key-presence metadata; raw credential columns are removed from responses and covered by regression tests. SQLite storage is still not an OS-backed secret store.
 
 Future hardening should use the Windows Credential Manager/DPAPI or another OS secret store and return only masked key metadata to the UI.
 
@@ -75,10 +79,11 @@ Selecting Gemini, Groq, OpenRouter, or another cloud-compatible endpoint can sen
 ### Archive extraction
 
 Restore validates every ZIP member, rejects absolute paths, `..` components, backslash paths, and symlinks, and extracts only the allowlisted layout (`manifest.json`, `health.db`, `medical_files/`) into a temporary directory.
+Member count, individual uncompressed size, total uncompressed size, and suspicious compression ratios are also rejected before extraction.
 
 ### Path validation consistency
 
-Several paths use string-prefix checks while a robust `Path.relative_to()` helper also exists. Upload date/path inputs and all archive/file paths should be normalized and containment-checked consistently.
+Static, document, backup, and archive destinations use one resolved `Path.relative_to()` containment helper, including sibling-prefix regression tests.
 
 ### No encryption at rest
 
@@ -103,13 +108,8 @@ Runtime requirements use minimum versions rather than a lockfile. Release builds
 
 The following changes are appropriate before any remote or multi-user deployment:
 
-1. Add per-process authentication or a capability token for the loopback API.
-2. Add authorization checks for destructive operations.
-3. Move API keys to an OS secret store and redact them from API responses/logs.
-4. Add strict ZIP member validation and safe extraction.
-5. Replace string-prefix path checks with a shared containment helper.
-6. Validate upload dates and all user-controlled path components before filesystem writes.
-7. Add request size, upload size, and AI context limits with clear errors.
-8. Add encrypted-vault or encrypted-backup support.
-9. Pin dependencies and verify release artifacts.
-10. Add security tests for path traversal, malicious ZIPs, local API access, and secret redaction.
+1. Move API keys to Windows Credential Manager/DPAPI or another OS secret store.
+2. Add encrypted-vault or encrypted-backup support.
+3. Pin dependencies and verify release artifacts.
+4. Add explicit user policy/confirmation controls for cloud health-data egress.
+5. Add a real-browser end-to-end security suite in addition to the current static/API contracts.

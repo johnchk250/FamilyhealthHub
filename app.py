@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import sys
 import threading
+import traceback
 import urllib.parse
 import webbrowser
 import zipfile
@@ -46,6 +47,9 @@ from document_pipeline import (
 import storage
 from storage import AI_LOGS, BACKUPS, DATA_HOME, DB_PATH, EXPORTS, MEDICAL, STATIC, ensure_dirs
 from core.db import connect as db_connect
+from core.http_errors import BadRequest, HttpError, LengthRequired, PayloadTooLarge, Unauthorized
+from core.security import contained_path, cookie_value, new_capability, request_id, request_limits, valid_capability
+from core.version import APP_VERSION, BACKUP_FORMAT_VERSION, SCHEMA_VERSION, STATIC_CACHE_BUSTER
 from lifecycle import (
     ACTION, CONDITION, MEDICATION, TEST, ACTION_STATUSES, ACTIVE_ACTION_STATUSES,
     TERMINAL_ACTION_STATUSES, MEDICATION_STATUSES, TEST_STATUSES, CONDITION_STATUSES,
@@ -89,8 +93,9 @@ from services.mirror import (
     restore_from_mirror as service_restore_mirror,
     trigger_auto_sync,
 )
+from services.search import search as service_search
+from services import extraction_jobs as persisted_jobs
 
-APP_VERSION = "2.3.2"
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("HEALTHHUB_PORT", "8765"))
 
@@ -206,8 +211,7 @@ def action_event(c: sqlite3.Connection, action_id: int, event_type: str, old: di
 
 
 def parse_body(handler) -> dict:
-    n = int(handler.headers.get("Content-Length", "0") or 0)
-    raw = handler.rfile.read(n) if n else b""
+    raw = handler.read_limited(request_limits()["json"], required=False)
     ctype = handler.headers.get("Content-Type", "")
     if "application/json" in ctype:
         return json.loads(raw.decode("utf-8") or "{}")
@@ -215,8 +219,8 @@ def parse_body(handler) -> dict:
 
 
 def multipart(handler):
-    n = int(handler.headers.get("Content-Length", "0") or 0)
-    body = handler.rfile.read(n)
+    limit = request_limits()["backup"] if "/backup/" in handler.path else request_limits()["document"]
+    body = handler.read_limited(limit, required=True)
     ctype = handler.headers.get("Content-Type", "")
     blob = (f"Content-Type: {ctype}\r\nMIME-Version: 1.0\r\n\r\n").encode() + body
     msg = BytesParser(policy=policy.default).parsebytes(blob)
@@ -258,9 +262,7 @@ def document_file_path(rel_path: str) -> Path:
     if rel.startswith("medical_files/"):
         rel = rel[len("medical_files/") :]
     p = (MEDICAL / rel).resolve()
-    if not str(p).startswith(str(MEDICAL.resolve())):
-        raise ValueError("Unsafe document path")
-    return p
+    return contained_path(MEDICAL, p)
 
 
 def normalize_verification(v: str | None) -> str:
@@ -406,12 +408,15 @@ def _update_extraction_job(job_id: int, **changes) -> None:
             return
         job.update(changes)
         job["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        persisted_jobs.save(_extraction_job_snapshot(job), path=DB_PATH)
 
 
 def get_extraction_job(job_id: int) -> dict | None:
     with EXTRACTION_JOBS_LOCK:
         job = EXTRACTION_JOBS.get(job_id)
-        return _extraction_job_snapshot(job) if job else None
+        if job:
+            return _extraction_job_snapshot(job)
+    return persisted_jobs.get(job_id, path=DB_PATH)
 
 
 def start_extraction_job(document_id: int) -> dict:
@@ -435,6 +440,7 @@ def start_extraction_job(document_id: int) -> dict:
         "job_id": run_id,
         "run_id": run_id,
         "document_id": document_id,
+        "job_kind": "structured_extraction",
         "model": model,
         "status": "queued",
         "phase": "starting",
@@ -451,6 +457,7 @@ def start_extraction_job(document_id: int) -> dict:
     }
     with EXTRACTION_JOBS_LOCK:
         EXTRACTION_JOBS[run_id] = job
+        persisted_jobs.save(_extraction_job_snapshot(job), path=DB_PATH)
 
     def progress(info: dict) -> None:
         _update_extraction_job(run_id, **info)
@@ -514,6 +521,7 @@ def start_analyze_job(document_id: int) -> dict:
         "job_id": run_id,
         "run_id": run_id,
         "document_id": document_id,
+        "job_kind": "document_analysis",
         "model": model,
         "status": "queued",
         "phase": "starting",
@@ -530,6 +538,7 @@ def start_analyze_job(document_id: int) -> dict:
     }
     with EXTRACTION_JOBS_LOCK:
         EXTRACTION_JOBS[run_id] = job
+        persisted_jobs.save(_extraction_job_snapshot(job), path=DB_PATH)
 
     def progress(info: dict) -> None:
         _update_extraction_job(run_id, **info)
@@ -586,12 +595,19 @@ def cancel_extraction_job(job_id: int) -> dict:
     with EXTRACTION_JOBS_LOCK:
         job = EXTRACTION_JOBS.get(job_id)
         if not job:
-            raise ValueError("Extraction job not found")
+            persisted = persisted_jobs.get(job_id, path=DB_PATH)
+            if not persisted:
+                raise ValueError("Extraction job not found")
+            if persisted.get("status") in {"queued", "running"}:
+                persisted.update(status="interrupted", phase="interrupted", message="Job is no longer running")
+                persisted_jobs.save(persisted, path=DB_PATH)
+            return persisted
         if job.get("status") not in {"queued", "running"}:
             return _extraction_job_snapshot(job)
         job["cancel_event"].set()
         job["message"] = "Cancellation requested — finishing the current model call"
         job["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        persisted_jobs.save(_extraction_job_snapshot(job), path=DB_PATH)
         return _extraction_job_snapshot(job)
 
 
@@ -1742,7 +1758,54 @@ class H(BaseHTTPRequestHandler):
         if os.environ.get("FHH_HTTP_LOG") == "1":
             sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
 
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; frame-src 'self'; object-src 'none'; "
+            "base-uri 'self'; frame-ancestors 'self'",
+        )
+        super().end_headers()
+
+    def read_limited(self, limit: int, *, required: bool) -> bytes:
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            if required: raise LengthRequired()
+            return b""
+        try: length = int(raw_length)
+        except (TypeError, ValueError): raise BadRequest("Invalid Content-Length")
+        if length < 0: raise BadRequest("Invalid Content-Length")
+        if length > limit: raise PayloadTooLarge()
+        body = self.rfile.read(length)
+        if len(body) != length:
+            raise BadRequest("Incomplete request body")
+        return body
+
+    def _authorized(self) -> bool:
+        supplied = self.headers.get("X-FHH-Token") or cookie_value(self.headers.get("Cookie"))
+        return valid_capability(self.server.api_token, supplied)
+
+    def _check_origin(self) -> None:
+        origin = self.headers.get("Origin")
+        if origin and origin not in (f"http://{HOST}:{self.server.server_address[1]}", f"http://localhost:{self.server.server_address[1]}"):
+            raise Unauthorized()
+
+    def _check_host(self) -> None:
+        port = self.server.server_address[1]
+        if self.headers.get("Host", "").lower() not in {f"{HOST}:{port}", f"localhost:{port}"}:
+            raise Unauthorized()
+
+    def _guard(self, *, mutation=False) -> None:
+        self._check_host()
+        if not self._authorized(): raise Unauthorized()
+        if mutation: self._check_origin()
+
     def send_json(self, data, status=200):
+        self._response_status = status
         b = safe_json(data)
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1752,6 +1815,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def send_text(self, text, status=200, ctype="text/plain; charset=utf-8", download=None):
+        self._response_status = status
         b = text.encode("utf-8") if isinstance(text, str) else text
         self.send_response(status)
         self.send_header("Content-Type", ctype)
@@ -1765,8 +1829,10 @@ class H(BaseHTTPRequestHandler):
         self.send_json({"error": "Not found"}, 404)
 
     def serve_static(self, name: str):
-        p = (STATIC / name).resolve()
-        if not str(p).startswith(str(STATIC.resolve())) or not p.exists():
+        try: p = contained_path(STATIC, STATIC / name)
+        except ValueError:
+            return self.notfound()
+        if not p.exists() or not p.is_file():
             return self.notfound()
         ctype = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
         data = p.read_bytes()
@@ -1781,6 +1847,10 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         path, q = u.path, parse_qs(u.query)
         try:
+            if path.startswith("/api/") or path.startswith("/file/"):
+                if path == "/api/auth/bootstrap":
+                    return self.send_json({"error": "Method not allowed"}, 405)
+                self._guard()
             if path in ("/", "/index.html"):
                 return self.serve_static("index.html")
             if path.startswith("/static/"):
@@ -1866,13 +1936,32 @@ class H(BaseHTTPRequestHandler):
                 return self.file(int(path.rsplit("/", 1)[-1]))
             if path.startswith("/api/artifact/"):
                 return self.artifact(int(path.rsplit("/", 1)[-1]))
-        except Exception as e:
-            return self.send_json({"error": str(e)}, 400)
+        except HttpError as e:
+            return self.send_json({"error": e.safe_message}, e.status)
+        except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as e:
+            return self.send_json({"error": str(e) or "Invalid request"}, 400)
+        except sqlite3.IntegrityError:
+            return self.send_json({"error": "Conflict"}, 409)
+        except Exception:
+            rid = request_id(); sys.stderr.write("request %s failed\n" % rid); traceback.print_exc(file=sys.stderr)
+            return self.send_json({"error": "Internal server error", "reference": rid}, 500)
         return self.notfound()
 
     def do_POST(self):
         path = urlparse(self.path).path
+        self._response_status = None
         try:
+            if path == "/api/auth/bootstrap":
+                self._check_host()
+                self._check_origin()
+                supplied = self.headers.get("X-FHH-Token")
+                if not valid_capability(self.server.api_token, supplied): raise Unauthorized()
+                self.send_response(204)
+                self.send_header("Set-Cookie", f"fhh_session={self.server.api_token}; HttpOnly; SameSite=Strict; Path=/")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers(); return
+            if path.startswith("/api/") or path.startswith("/file/"):
+                self._guard(mutation=True)
             if path == "/api/person":
                 return self.add_person(parse_body(self))
             if path == "/api/relationship":
@@ -1899,6 +1988,8 @@ class H(BaseHTTPRequestHandler):
                 return self.test_status(int(path.split("/")[3]), parse_body(self))
             if path == "/api/upload":
                 return self.upload()
+            if re.fullmatch(r"/api/document/\d+/people", path):
+                return self.set_document_people(int(path.split("/")[3]), parse_body(self))
             if re.fullmatch(r"/api/document/\d+/(text|companion)", path):
                 return self.add_companion_text(int(path.split("/")[3]), parse_body(self))
             if re.fullmatch(r"/api/text-source/\d+/preferred", path):
@@ -2071,14 +2162,22 @@ class H(BaseHTTPRequestHandler):
                 return self.api_mirror_inspect(parse_body(self))
             if path == "/api/mirror/restore":
                 return self.api_mirror_restore(parse_body(self))
-        except Exception as e:
-            return self.send_json({"error": str(e)}, 400)
+        except HttpError as e:
+            return self.send_json({"error": e.safe_message}, e.status)
+        except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as e:
+            return self.send_json({"error": str(e) or "Invalid request"}, 400)
+        except sqlite3.IntegrityError:
+            return self.send_json({"error": "Conflict"}, 409)
+        except Exception:
+            rid = request_id(); sys.stderr.write("request %s failed\n" % rid); traceback.print_exc(file=sys.stderr)
+            return self.send_json({"error": "Internal server error", "reference": rid}, 500)
         finally:
-            if any(path.startswith(prefix) for prefix in (
+            if (self._authorized() and self._response_status is not None
+                    and 200 <= self._response_status < 400 and any(path.startswith(prefix) for prefix in (
                 "/api/person", "/api/relationship", "/api/action", "/api/event",
                 "/api/medication", "/api/upload", "/api/document", "/api/canonical",
                 "/api/proposal", "/api/artifact", "/api/ai/provider", "/api/ai/api-key", "/api/ai/change-plan", "/api/text-source"
-            )):
+            ))):
                 try:
                     trigger_auto_sync()
                 except Exception:
@@ -2223,6 +2322,13 @@ class H(BaseHTTPRequestHandler):
             if not d:
                 return self.notfound()
             d["text_sources"] = rows(c.execute("SELECT * FROM document_text_sources WHERE document_id=? ORDER BY is_preferred DESC,id DESC", (did,)))
+            d["people"] = rows(c.execute("""SELECT p.id,p.name,p.relation,dp.role,
+                       CASE WHEN p.id=d.primary_person_id THEN 1 ELSE 0 END is_primary
+                  FROM document_people dp
+                  JOIN persons p ON p.id=dp.person_id
+                  JOIN documents d ON d.id=dp.document_id
+                 WHERE dp.document_id=?
+                 ORDER BY is_primary DESC,p.name""", (did,)))
             d["proposals"] = rows(c.execute("SELECT * FROM extraction_proposals WHERE document_id=? ORDER BY CASE status WHEN 'proposed' THEN 0 ELSE 1 END, CASE reliability_state WHEN 'red' THEN 0 WHEN 'amber' THEN 1 ELSE 2 END, id DESC", (did,)))
             auto_count = 0
             amber_count = 0
@@ -2318,22 +2424,26 @@ class H(BaseHTTPRequestHandler):
     def search(self, q):
         term = (q.get("q") or [""])[0].strip()
         if not term:
-            return self.send_json({"documents": [], "timeline": [], "medications": [], "text": []})
-        like = f"%{term}%"
-        with db_context() as c:
-            docs = rows(c.execute("SELECT d.id,d.date,d.title,d.doc_type,p.name person_name FROM documents d LEFT JOIN persons p ON p.id=d.primary_person_id WHERE d.title LIKE ? OR d.notes LIKE ? ORDER BY d.date DESC LIMIT 50", (like, like)))
-            tl = rows(c.execute(f"""SELECT t.*,p.name person_name FROM timeline t JOIN persons p ON p.id=t.person_id
-                WHERE (t.title LIKE ? OR t.summary LIKE ?)
-                  AND {current_record_clause('timeline','t')}
-                ORDER BY t.event_date DESC LIMIT 50""", (like, like)))
-            meds = rows(c.execute(f"""SELECT m.*,p.name person_name FROM medications m JOIN persons p ON p.id=m.person_id
-                WHERE (m.name LIKE ? OR m.notes LIKE ?)
-                  AND {current_record_clause('medication','m')}
-                ORDER BY m.start_date DESC LIMIT 50""", (like, like)))
-            text = rows(c.execute("""SELECT dts.id text_source_id,dts.document_id,d.title,d.date,p.name person_name,substr(dts.content,1,1200) content
-              FROM document_text_sources dts JOIN documents d ON d.id=dts.document_id LEFT JOIN persons p ON p.id=d.primary_person_id
-              WHERE dts.content LIKE ? ORDER BY d.date DESC LIMIT 25""", (like,)))
-        self.send_json({"documents": docs, "timeline": tl, "medications": meds, "text": text})
+            return self.send_json({"documents": [], "timeline": [], "medications": [], "text": [], "results": []})
+        results = service_search(
+            term,
+            person_id=(q.get("person_id") or [None])[0],
+            date_from=(q.get("date_from") or [None])[0],
+            date_to=(q.get("date_to") or [None])[0],
+            path=DB_PATH,
+        )
+        legacy = {"documents": [], "timeline": [], "medications": [], "text": [], "results": results}
+        for item in results:
+            target = {"document": "documents", "timeline": "timeline", "medication": "medications", "document_text": "text"}.get(item.get("type"))
+            if target == "documents":
+                legacy[target].append({**item, "doc_type": item.get("subtype")})
+            elif target == "timeline":
+                legacy[target].append({**item, "event_date": item.get("date"), "summary": item.get("snippet")})
+            elif target == "medications":
+                legacy[target].append({**item, "name": item.get("title"), "strength": ""})
+            elif target == "text":
+                legacy[target].append({**item, "document_id": item.get("id"), "content": item.get("snippet")})
+        return self.send_json(legacy)
 
     def file(self, did: int):
         with db_context() as c:
@@ -2606,6 +2716,35 @@ class H(BaseHTTPRequestHandler):
             reconcile_actions_with_document(c, int(did), actor="system_document_upload")
             c.commit()
         self.send_json({"ok": True, "document_id": did, "duplicate_of": dup, "path": rel})
+
+    def set_document_people(self, did: int, x):
+        raw_ids = x.get("person_ids") or []
+        if not isinstance(raw_ids, list):
+            raise ValueError("person_ids must be a list")
+        try:
+            selected_ids = {int(value) for value in raw_ids}
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid person id") from exc
+        with db_context() as c:
+            document = one(c.execute("SELECT primary_person_id FROM documents WHERE id=?", (did,)))
+            if not document:
+                return self.notfound()
+            primary_id = int(document["primary_person_id"])
+            selected_ids.add(primary_id)
+            placeholders = ",".join("?" for _ in selected_ids)
+            valid_ids = {int(row[0]) for row in c.execute(
+                f"SELECT id FROM persons WHERE id IN ({placeholders})", tuple(sorted(selected_ids))
+            )}
+            if valid_ids != selected_ids:
+                raise ValueError("One or more selected people do not exist")
+            c.execute("DELETE FROM document_people WHERE document_id=?", (did,))
+            c.executemany(
+                "INSERT INTO document_people(document_id,person_id,role) VALUES(?,?,?)",
+                [(did, person_id, "patient" if person_id == primary_id else "mentioned")
+                 for person_id in sorted(selected_ids)],
+            )
+            c.commit()
+        self.send_json({"ok": True, "person_ids": sorted(selected_ids)})
 
     def add_companion_text(self, did: int, x):
         content = (x.get("content") or "").strip()
@@ -3518,8 +3657,9 @@ class H(BaseHTTPRequestHandler):
         if not file_param:
             return self.notfound()
         safe_name = Path(file_param).name
-        target = (storage.BACKUPS / safe_name).resolve()
-        if not str(target).startswith(str(storage.BACKUPS.resolve())) or not target.exists() or not target.is_file():
+        try: target = contained_path(storage.BACKUPS, storage.BACKUPS / safe_name)
+        except ValueError: return self.notfound()
+        if not target.exists() or not target.is_file():
             return self.notfound()
         data = target.read_bytes()
         self.send_response(200)
@@ -3603,13 +3743,15 @@ class H(BaseHTTPRequestHandler):
         self.send_json(res)
 
 
-def create_server(port: int | None = None) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((HOST, PORT if port is None else port), H)
+def create_server(port: int | None = None, api_token: str | None = None) -> ThreadingHTTPServer:
+    httpd = ThreadingHTTPServer((HOST, PORT if port is None else port), H)
+    httpd.api_token = api_token or new_capability()
+    return httpd
 
 
 def run(no_browser: bool = False):
     httpd = create_server()
-    url = f"http://{HOST}:{httpd.server_address[1]}"
+    url = f"http://{HOST}:{httpd.server_address[1]}/#{httpd.api_token}"
     if not no_browser and "--no-browser" not in sys.argv:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     try:

@@ -2,7 +2,7 @@
 
 Family Health Hub is a local-first family health-record workspace for Windows. It preserves original documents, organizes extracted health facts, tracks follow-up work, and provides optional local or cloud AI assistance for transcription, structured extraction, comparison, and clinician-oriented summaries.
 
-This repository contains **2.3.1 (schema v6)**. It is an information-management and research tool, not a diagnostic system, treatment planner, genetic-risk engine, or clinical record system.
+This repository contains **2.3.2 (schema v7)**. It is an information-management and research tool, not a diagnostic system, treatment planner, genetic-risk engine, or clinical record system.
 
 ## Start here
 
@@ -28,6 +28,10 @@ This repository contains **2.3.1 (schema v6)**. It is an information-management 
 - Records source-document provenance, extraction proposals, revisions, and action history.
 - Provides a records-grounded research workspace for selected people.
 - Creates ZIP backups and optional incremental folder mirrors with integrity checks and rollback snapshots.
+
+## 2.3.2 local-hardening upgrade (schema v7)
+
+Schema v7 adds durable extraction-job snapshots and hardens the loopback application boundary. The launcher supplies a random per-process capability through the URL fragment, exchanges it for an `HttpOnly`, `SameSite=Strict` session, and requires that session for health-data APIs and file downloads. Request and backup-archive resource limits, shared resolved-path containment, safe HTTP errors, provider-secret redaction tests, typed cross-domain search, and a strict frontend script CSP are covered by regression tests. Interrupted extraction jobs remain inspectable after restart and are marked `interrupted`; AI work is never replayed automatically.
 
 
 ## 2.3.1 correction-orchestration upgrade (schema v6)
@@ -109,6 +113,7 @@ Run the full test suite with its data redirected away from any real vault:
 ```powershell
 $env:FHH_DATA_HOME = Join-Path $env:TEMP ("FamilyHealthHub-test-" + $PID)
 python -m unittest discover -s tests -v
+node --check static/core.js
 node --check static/app.js
 ```
 
@@ -117,7 +122,7 @@ The test suite uses temporary databases for its fixtures. Do not run maintenance
 ## Current boundaries
 
 - The application is local-first and binds its HTTP server to loopback.
-- There is no authentication, multi-user authorization, SQLCipher encryption, mobile client, or hosted synchronization service.
+- The loopback API uses a per-process capability, but there is no multi-user authorization, SQLCipher encryption, mobile client, or hosted synchronization service.
 - Cloud AI providers are optional but can receive health data when selected.
 - The current extraction pipeline can auto-promote high-confidence, source-quote-verified facts; amber/red facts remain review proposals. See the implementation note in [docs/FUNCTIONAL_SPEC.md](docs/FUNCTIONAL_SPEC.md).
 - The application and documentation are a preview and must not replace source-document review or professional medical advice.

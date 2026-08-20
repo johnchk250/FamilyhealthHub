@@ -39,13 +39,15 @@ The current source imports `app.py` with initialization side effects. Set `FHH_D
 | HTTP route and current application orchestration | `app.py` |
 | Paths and vault locations | `storage.py` |
 | DB connection behavior | `core/db.py` |
+| Version/security/HTTP errors | `core/version.py`, `core/security.py`, `core/http_errors.py` |
 | Schema and migration | `init_db.py` |
 | Status vocabulary/transitions | `lifecycle.py` |
 | Document acquisition/extraction | `document_pipeline.py` |
 | Model calls/processes | `ai_runtime.py` |
 | Reusable domain/safety helpers | `services/` |
 | Future pipeline seams | `pipeline/` |
-| Frontend | `static/` |
+| Frontend security/API dispatcher | `static/core.js` |
+| Frontend views/workflows | `static/app.js` |
 | Tests and temporary schemas | `tests/` |
 | Data curation and smoke tools | `tools/` |
 
@@ -63,6 +65,7 @@ $env:FHH_DATA_HOME = Join-Path $env:TEMP ("FamilyHealthHub-test-" + $PID)
 python -m unittest discover -s tests -v
 
 # Frontend syntax
+node --check static/core.js
 node --check static/app.js
 
 # Python syntax/import compilation
@@ -85,6 +88,7 @@ The current suite covers:
 - folder mirror rotation, anti-wipe protection, integrity checks, and restore;
 - backup API lifecycle;
 - action workflow smoke behavior.
+- capability/bootstrap/origin enforcement, request and ZIP quotas, path containment, typed search, durable interrupted jobs, frontend handler/CSP contracts, and provider-secret redaction.
 
 The suite does not yet provide full model-backed coverage for vision transcription, structured extraction, research answers, cloud data egress, or browser interaction. Add deterministic tests around pure normalization/reliability functions before adding live-model tests.
 
@@ -134,7 +138,7 @@ Never use the live `%LOCALAPPDATA%\FamilyHealthHub` database as a fixture.
 
 ## 9. Database connection discipline
 
-The preferred future pattern is a context manager that closes the connection, not only SQLite’s transaction context:
+The required pattern is a context manager that closes the connection, not only SQLite’s transaction context:
 
 ```python
 from contextlib import closing
@@ -148,7 +152,9 @@ Do not share a connection between request threads. Keep transactions short and a
 
 ## 10. Frontend conventions
 
-- Use `api()` and `post()` in `static/app.js` for JSON requests.
+- Use `api()` and `post()` from `static/core.js` for JSON requests; do not bypass the authenticated client.
+- Render actions with `actionAttrs()` and register an explicit allowlisted handler in `static/core.js`; never add executable `on*` HTML attributes or string evaluation.
+- Pass user-visible Markdown links through `safeMarkdownHref()` and preserve the strict script CSP.
 - Escape user/database content with `esc()` before inserting into HTML.
 - Use lifecycle metadata from `/api/system/status` where possible.
 - Show source, verification, and uncertainty labels near medical facts.

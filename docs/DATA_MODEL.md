@@ -2,9 +2,9 @@
 
 ## 1. Database ownership
 
-The live database is `DATA_HOME/health.db`. The schema and migration logic are defined in [`init_db.py`](../init_db.py), not in a separate migration directory. The current schema version stored in `app_meta` is `5`.
+The live database is `DATA_HOME/health.db`. The schema and migration logic are defined in [`init_db.py`](../init_db.py), not in a separate migration directory. The current schema version stored in `app_meta` is `7`.
 
-Connections should be created through [`core/db.py`](../core/db.py) where possible. That helper enables row access by column name, foreign keys, and WAL mode. Some legacy paths still open SQLite connections directly.
+Connections should be created through [`core/db.py`](../core/db.py) where possible. That helper enables row access by column name, foreign keys, and WAL mode, and closes partially configured connections if setup fails. Direct SQLite owners must use `try/finally` or `contextlib.closing`; SQLite's connection context alone does not close the handle.
 
 ## 2. Entity relationship overview
 
@@ -197,6 +197,10 @@ The single-row active settings table (`id=1`). It mirrors the active provider an
 
 Audit record for document transcription, analysis, extraction, and research calls. It stores run type, people/documents JSON, model, prompt summary, character counts, status, timestamps, and error text.
 
+### `extraction_jobs`
+
+Schema-v7 durable snapshot for background extraction and unified-analysis jobs. It stores the linked AI run/document, job kind, model, status/phase/message, progress counters, serialized result/error, and timestamps. Runtime-only thread and cancellation objects are never persisted. Startup changes orphaned `queued`/`running` rows to `interrupted` without replaying the model call.
+
 ### `ai_sessions` and `ai_messages`
 
 Persist research conversations. A session stores a title and selected person IDs. Messages store role, content, source-reference JSON, metadata JSON, and creation time. The application retains the most recent sessions according to its pruning policy.
@@ -253,7 +257,7 @@ Canonical source references are nullable rather than cascading because deleting 
 1. create vault directories;
 2. copy legacy v1 data when configured;
 3. detect the existing schema version;
-4. create a one-time `pre_schema_v5_*_health.db` backup when upgrading a pre-v5 vault;
+4. create a one-time `pre_schema_v7_*_health.db` backup when upgrading an older vault;
 5. create legacy-compatible bootstrap tables;
 6. add missing columns/tables through additive migration helpers;
 7. execute the complete base schema and indexes;
@@ -261,7 +265,8 @@ Canonical source references are nullable rather than cascading because deleting 
 9. replay test/visit/document/medication evidence reconciliation;
 10. conservatively repair strong legacy document-derived investigation-as-action representations without deleting the old rows;
 11. rebuild missing FTS rows and seed default AI providers;
-12. write `schema_version=5`.
+12. create/upgrade durable extraction-job storage and reconcile interrupted work;
+13. write `schema_version=7`.
 
 Migrations preserve existing IDs and rows. Do not remove or rename legacy columns without a new migration and rollback plan.
 

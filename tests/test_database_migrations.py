@@ -37,7 +37,7 @@ class DatabaseMigrationTests(unittest.TestCase):
              patch.object(init_db, 'migrate_legacy_storage', lambda: []):
             return init_db.initialize()
 
-    def test_blank_database_initializes_at_schema_v6(self):
+    def test_blank_database_initializes_at_schema_v7(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             db_path = root / 'health.db'
@@ -50,7 +50,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 status_default = next(r[4] for r in info if r[1] == 'status')
             finally:
                 c.close()
-            self.assertEqual(version, '6')
+            self.assertEqual(version, '7')
             self.assertEqual(status_default, "'ordered'")
             self.assertTrue({'ordered_date','scheduled_date','sample_collected_date','completed_date','cancelled_date','order_source_document_id','result_source_document_id'} <= cols)
             c = sqlite3.connect(db_path)
@@ -104,7 +104,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 row_dict = dict(row)
             finally:
                 c.close()
-            self.assertEqual(version, '6')
+            self.assertEqual(version, '7')
             self.assertEqual(row_dict['name'], 'HbA1c')
             self.assertEqual(row_dict['result_value'], '6.5')
             self.assertEqual(row_dict['status'], 'completed')
@@ -122,7 +122,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 c.close()
             self.assertEqual(opencode, ('opencode_zen', 'big-pickle'))
             self.assertEqual(openrouter, ('openrouter', 'openrouter/free'))
-            backups = list((root / 'backups').glob('pre_schema_v6_*_health.db'))
+            backups = list((root / 'backups').glob('pre_schema_v7_*_health.db'))
             self.assertEqual(len(backups), 1)
             self.assertTrue(any('pre-upgrade database backup' in note for note in notes))
 
@@ -134,7 +134,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             finally:
                 c.close()
             self.assertEqual(row2, ('HbA1c', '6.5', 'completed', '2026-07-01', 10))
-            self.assertEqual(len(list((root / 'backups').glob('pre_schema_v6_*_health.db'))), 1)
+            self.assertEqual(len(list((root / 'backups').glob('pre_schema_v7_*_health.db'))), 1)
             self.assertFalse(any('pre-upgrade database backup' in note for note in second_notes))
 
     def test_v3_action_rows_are_preserved_and_reconciled_non_destructively(self):
@@ -177,7 +177,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             finally:
                 c.close()
 
-            self.assertEqual(version, '6')
+            self.assertEqual(version, '7')
             self.assertEqual(repeat['status'], 'done')
             self.assertEqual(repeat['linked_test_id'], 20)
             self.assertEqual(repeat['satisfied_by_type'], 'test')
@@ -186,7 +186,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             self.assertEqual(advice['attention_state'], 'background')
             self.assertEqual(source_count, 2)
             self.assertGreaterEqual(event_count, 1)
-            self.assertEqual(len(list((root / 'backups').glob('pre_schema_v6_*_health.db'))), 1)
+            self.assertEqual(len(list((root / 'backups').glob('pre_schema_v7_*_health.db'))), 1)
             self.assertTrue(any('Reconciled' in note for note in notes))
 
     def test_v4_declined_investigation_action_materializes_cancelled_test_without_losing_history(self):
@@ -233,7 +233,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             finally:
                 c.close()
 
-            self.assertEqual(version, '6')
+            self.assertEqual(version, '7')
             self.assertEqual(action['status'], 'declined', 'Existing terminal history must not be rewritten')
             self.assertEqual(action['attention_state'], 'background')
             self.assertEqual(action['linked_test_id'], test['id'])
@@ -242,11 +242,11 @@ class DatabaseMigrationTests(unittest.TestCase):
             self.assertIsNone(test['cancelled_date'], 'Migration must not invent the date of a historical cancellation')
             self.assertIn('deprioritized', test['result_text'].lower())
             self.assertIsNotNone(relation)
-            self.assertEqual(len(list((root / 'backups').glob('pre_schema_v6_*_health.db'))), 1)
+            self.assertEqual(len(list((root / 'backups').glob('pre_schema_v7_*_health.db'))), 1)
             self.assertTrue(any('Materialized' in note for note in notes))
 
 
-    def test_v5_database_upgrades_additively_to_v6_with_correction_store(self):
+    def test_v5_database_upgrades_additively_to_v7_with_correction_store(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             db_path = root / 'health.db'
@@ -266,10 +266,10 @@ class DatabaseMigrationTests(unittest.TestCase):
                 correction_table = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='clinical_corrections'").fetchone()
             finally:
                 c.close()
-            self.assertEqual(version, '6')
+            self.assertEqual(version, '7')
             self.assertEqual(condition, ('Asthma', 'chronic', 'preserved'))
             self.assertIsNotNone(correction_table)
-            self.assertEqual(len(list((root / 'backups').glob('pre_schema_v6_*_health.db'))), 1)
+            self.assertEqual(len(list((root / 'backups').glob('pre_schema_v7_*_health.db'))), 1)
 
 
 if __name__ == '__main__':

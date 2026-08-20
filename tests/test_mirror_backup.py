@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -79,7 +80,7 @@ class TestMirrorBackup(unittest.TestCase):
         services.mirror.set_mirror_config(path=str(self.mirror_dir), auto_sync=True)
 
         # 1. Add sample patient and 2 sample medical files
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             c.execute("INSERT INTO persons(name, relation, is_patient) VALUES(?, ?, 1)", ("Bruce Wayne", "Self"))
             c.commit()
 
@@ -108,13 +109,13 @@ class TestMirrorBackup(unittest.TestCase):
         """force=True bypasses the age gate so we can verify the 3-slot cap in tests."""
         services.mirror.set_mirror_config(path=str(self.mirror_dir), auto_sync=True)
 
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             c.execute("INSERT INTO persons(name, relation, is_patient) VALUES(?, ?, 1)", ("Clark Kent", "Self"))
             c.commit()
 
         # Perform 5 forced sync cycles (force=True skips the age gate)
         for i in range(5):
-            with sqlite3.connect(self.db_path) as c:
+            with closing(sqlite3.connect(self.db_path)) as c:
                 c.execute("INSERT INTO conditions(person_id, name, status) VALUES(1, ?, 'active')", (f"Condition {i}",))
                 c.commit()
             time.sleep(0.01)
@@ -129,7 +130,7 @@ class TestMirrorBackup(unittest.TestCase):
         """Rapid syncs without force should NOT create more than 1 revision slot."""
         services.mirror.set_mirror_config(path=str(self.mirror_dir), auto_sync=True)
 
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             c.execute("INSERT INTO persons(name, relation, is_patient) VALUES('Alice', 'Self', 1)")
             c.commit()
 
@@ -139,7 +140,7 @@ class TestMirrorBackup(unittest.TestCase):
         self.assertFalse(r1["revision_created"])  # No prior health.db to archive yet
 
         # Second sync — health.db now exists; age gate has no prior revision → creates slot 1
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             c.execute("INSERT INTO conditions(person_id, name, status) VALUES(1, 'Cold', 'active')")
             c.commit()
         r2 = services.mirror.sync_mirror(force=False)
@@ -148,7 +149,7 @@ class TestMirrorBackup(unittest.TestCase):
 
         # 4 more rapid syncs — all within < 30 min, age gate should block further slot consumption
         for i in range(4):
-            with sqlite3.connect(self.db_path) as c:
+            with closing(sqlite3.connect(self.db_path)) as c:
                 c.execute("INSERT INTO conditions(person_id, name, status) VALUES(1, ?, 'active')", (f"Rapid {i}",))
                 c.commit()
             time.sleep(0.01)
@@ -165,7 +166,7 @@ class TestMirrorBackup(unittest.TestCase):
         services.mirror.set_mirror_config(path=str(self.mirror_dir), auto_sync=True)
 
         # 1. Populate with 3 patients and sync
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             c.execute("INSERT INTO persons(name, relation, is_patient) VALUES('User 1', 'Self', 1)")
             c.execute("INSERT INTO persons(name, relation, is_patient) VALUES('User 2', 'Spouse', 0)")
             c.execute("INSERT INTO persons(name, relation, is_patient) VALUES('User 3', 'Child', 0)")
@@ -175,7 +176,7 @@ class TestMirrorBackup(unittest.TestCase):
         self.assertTrue(res1["ok"])
 
         # 2. Accidental wipe in live database (0 patients)
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             c.execute("DELETE FROM persons")
             c.commit()
 
@@ -200,7 +201,7 @@ class TestMirrorBackup(unittest.TestCase):
         services.mirror.set_mirror_config(path=str(self.mirror_dir), auto_sync=True)
 
         # 1. Sync healthy state
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             c.execute("INSERT INTO persons(name, relation, is_patient) VALUES('Healthy User', 'Self', 1)")
             c.commit()
         services.mirror.sync_mirror()
@@ -218,7 +219,7 @@ class TestMirrorBackup(unittest.TestCase):
         services.mirror.set_mirror_config(path=str(self.mirror_dir), auto_sync=True)
 
         # 1. Populate and sync
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             c.execute("INSERT INTO persons(name, relation, is_patient) VALUES('Arthur Dent', 'Self', 1)")
             c.commit()
         (self.medical_dir / "1").mkdir(parents=True, exist_ok=True)
@@ -226,7 +227,7 @@ class TestMirrorBackup(unittest.TestCase):
         services.mirror.sync_mirror()
 
         # 2. Alter live state
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             c.execute("UPDATE persons SET name = 'Altered Name' WHERE id = 1")
             c.commit()
         (self.medical_dir / "1" / "scan.jpg").unlink()
@@ -237,7 +238,7 @@ class TestMirrorBackup(unittest.TestCase):
         self.assertIsNotNone(restore_res["safety_snapshot"])
 
         # Check restored live DB and file
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             name = c.execute("SELECT name FROM persons WHERE id = 1").fetchone()[0]
             self.assertEqual(name, "Arthur Dent")
         self.assertTrue((self.medical_dir / "1" / "scan.jpg").exists())
@@ -246,14 +247,14 @@ class TestMirrorBackup(unittest.TestCase):
         services.mirror.set_mirror_config(path=str(self.mirror_dir), auto_sync=True)
 
         # Revision 1: Patient "Version 1"
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             c.execute("INSERT INTO persons(name, relation, is_patient) VALUES('Version 1 Patient', 'Self', 1)")
             c.commit()
         services.mirror.sync_mirror()
         time.sleep(0.02)
 
         # Revision 2: Patient "Version 2"
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             c.execute("UPDATE persons SET name = 'Version 2 Patient' WHERE id = 1")
             c.commit()
         services.mirror.sync_mirror()
@@ -267,7 +268,7 @@ class TestMirrorBackup(unittest.TestCase):
         self.assertTrue(rest["ok"])
 
         # Live state should now match Version 1
-        with sqlite3.connect(self.db_path) as c:
+        with closing(sqlite3.connect(self.db_path)) as c:
             name = c.execute("SELECT name FROM persons WHERE id = 1").fetchone()[0]
             self.assertEqual(name, "Version 1 Patient")
 

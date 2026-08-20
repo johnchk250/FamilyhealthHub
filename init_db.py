@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime
+from core.version import SCHEMA_VERSION
 from storage import BACKUPS, DB_PATH, ensure_dirs, migrate_legacy_storage
 from services.backup_retention import BACKUP_RETENTION_LIMIT, prune_backups
 
@@ -931,7 +932,7 @@ def _backup_before_upgrade(target_version: int) -> str | None:
 def initialize() -> list[str]:
     ensure_dirs()
     notes = migrate_legacy_storage()
-    backup_note = _backup_before_upgrade(6)
+    backup_note = _backup_before_upgrade(SCHEMA_VERSION)
     if backup_note:
         notes.append(backup_note)
     c = sqlite3.connect(DB_PATH)
@@ -960,6 +961,28 @@ def initialize() -> list[str]:
           page_map_json TEXT, notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)''')
         migrate_v1(c)
         c.executescript(BASE_SCHEMA)
+        # Additive persisted extraction-job snapshots.  The live worker remains
+        # cooperative, while restart recovery can now inspect durable state.
+        c.execute('''CREATE TABLE IF NOT EXISTS extraction_jobs (
+          id INTEGER PRIMARY KEY,
+          ai_run_id INTEGER REFERENCES ai_runs(id) ON DELETE SET NULL,
+          document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+          job_kind TEXT NOT NULL DEFAULT 'structured_extraction',
+          status TEXT NOT NULL, phase TEXT, message TEXT, model TEXT,
+          completed INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0,
+          facts_found INTEGER NOT NULL DEFAULT 0, model_calls INTEGER NOT NULL DEFAULT 0,
+          result_json TEXT, error TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT DEFAULT CURRENT_TIMESTAMP)''')
+        existing_job_columns = {row[1] for row in c.execute("PRAGMA table_info(extraction_jobs)")}
+        for column, definition in {
+            "job_kind": "TEXT NOT NULL DEFAULT 'structured_extraction'",
+            "completed": "INTEGER NOT NULL DEFAULT 0", "total": "INTEGER NOT NULL DEFAULT 0",
+            "facts_found": "INTEGER NOT NULL DEFAULT 0", "model_calls": "INTEGER NOT NULL DEFAULT 0",
+        }.items():
+            if column not in existing_job_columns:
+                c.execute(f"ALTER TABLE extraction_jobs ADD COLUMN {column} {definition}")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_extraction_jobs_status ON extraction_jobs(status)")
+        c.execute("UPDATE extraction_jobs SET status='interrupted', phase='interrupted', message='Interrupted by application restart', updated_at=CURRENT_TIMESTAMP WHERE status IN ('queued','running')")
         # Preserve all legacy test rows while populating lifecycle metadata where safe.
         c.execute("UPDATE tests SET completed_date=COALESCE(completed_date,test_date), result_source_document_id=COALESCE(result_source_document_id,source_document_id) WHERE status='completed'")
         c.execute("UPDATE tests SET ordered_date=COALESCE(ordered_date,test_date), order_source_document_id=COALESCE(order_source_document_id,source_document_id) WHERE status='ordered'")
@@ -1023,7 +1046,7 @@ def initialize() -> list[str]:
             notes.append(f"Schema-v5 investigation reconciliation was skipped safely: {exc}")
         rebuild_fts(c)
         seed_ai_providers(c)
-        c.execute("INSERT OR REPLACE INTO app_meta(key,value) VALUES('schema_version','6')")
+        c.execute("INSERT OR REPLACE INTO app_meta(key,value) VALUES('schema_version',?)", (str(SCHEMA_VERSION),))
         c.commit()
     finally:
         c.close()

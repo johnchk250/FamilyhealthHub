@@ -4,9 +4,9 @@
 
 The backend is a small standard-library HTTP server implemented by `H` in [`app.py`](../app.py). The desktop shell binds it to `127.0.0.1` on an ephemeral port. The legacy browser mode uses `HEALTHHUB_PORT` or `8765`.
 
-There is no authentication, session token, CSRF token, or versioned `/api/vN` namespace. The API is intended for the local frontend and local tooling only.
+The API is intended for the launched local frontend and trusted local tooling only. The launcher places a random per-process capability in the URL fragment. `POST /api/auth/bootstrap` exchanges the `X-FHH-Token` header for an `HttpOnly`, `SameSite=Strict` session cookie. All other `/api/*` routes plus originals, artifacts, exports, and backup downloads require that cookie or header. State-changing requests with a hostile `Origin` are rejected. Static bootstrap assets remain public.
 
-Successful JSON responses generally use HTTP `200`. Most exceptions are converted to `{"error": "..."}` with HTTP `400`; missing resources use `404`. The server does not currently distinguish validation, conflict, dependency, and internal errors with separate status families.
+Successful JSON responses generally use HTTP `200`. Validation/JSON errors use `400`, missing authentication `401`, missing resources `404`, integrity conflicts `409`, missing required lengths `411`, and oversized bodies `413`. Unexpected failures use a redacted `500` response with a correlation reference; the traceback is logged server-side.
 
 ## 2. Static and file routes
 
@@ -26,7 +26,7 @@ Successful JSON responses generally use HTTP `200`. Most exceptions are converte
 |---|---|---|
 | GET | `/api/system/status` | App/schema versions, data paths, disk space, AI status (`ai_cloud`, `ai_codex`), lifecycle metadata |
 | GET | `/api/dashboard` | Counts, people summaries, recent inbox items, open actions |
-| GET | `/api/search?q=<term>` | Title, timeline, medication, and document-text matches |
+| GET | `/api/search?q=<term>` | Typed matches across people, documents/FTS text, conditions, medications, tests, visits, timeline, actions, artifacts, and AI sessions; optional `person_id`, `date_from`, and `date_to` filters |
 
 ### People and records
 
@@ -53,7 +53,7 @@ Successful JSON responses generally use HTTP `200`. Most exceptions are converte
 | GET | `/api/ai/runs` | Recent AI runs |
 | GET | `/api/ai/sessions` | Recent research sessions |
 | GET | `/api/ai/session/<id>` | One session and all messages |
-| GET | `/api/extraction-job/<id>` | In-memory extraction job state |
+| GET | `/api/extraction-job/<id>` | Durable extraction/analysis job snapshot, including interrupted jobs after restart |
 | GET | `/api/backups` | Local backup and schema-snapshot inventory |
 | GET | `/api/vault/summary` | Table counts and medical-file/storage statistics |
 | GET | `/api/mirror/status` | Mirror configuration, health, last sync, and revisions |
@@ -62,6 +62,8 @@ Successful JSON responses generally use HTTP `200`. Most exceptions are converte
 `/api/dashboard` returns `people[].dashboard_summary` from current structured conditions and active clinical corrections. `people[].overview` is the legacy profile narrative and is retained for fallback/backward compatibility; clients displaying current health state should use `dashboard_summary`.
 
 ## 4. Write endpoints
+
+`POST /api/auth/bootstrap` is the only unauthenticated API endpoint. It requires the process capability in `X-FHH-Token`, returns `204`, and sets the session cookie.
 
 ### People and coordination
 
@@ -86,6 +88,7 @@ Successful JSON responses generally use HTTP `200`. Most exceptions are converte
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/api/upload` | Store original, metadata, person link, timeline entry, and optional companion text |
+| POST | `/api/document/<id>/people` | Replace linked people while always preserving the document's primary person |
 | POST | `/api/document/<id>/text` | Add a companion text source using JSON |
 | POST | `/api/document/<id>/companion` | Add companion text using JSON |
 | POST | `/api/text-source/<id>/preferred` | Mark a text source preferred for its document |
@@ -178,7 +181,11 @@ Typical fields are:
 }
 ```
 
-Possible terminal statuses are `completed`, `cancelled`, and `error`. Job state is process-local and disappears after restart.
+Possible terminal statuses are `completed`, `cancelled`, `error`, and `interrupted`. Snapshots are stored in SQLite. On startup, previously queued/running jobs become `interrupted`; the application never replays AI work automatically.
+
+## Request and archive limits
+
+JSON, ordinary document multipart, and backup-upload multipart requests have separate bounded limits (`FHH_JSON_LIMIT`, `FHH_DOCUMENT_LIMIT`, and `FHH_BACKUP_LIMIT`, each capped by a safe ceiling). Invalid lengths return `400`, required missing lengths `411`, and oversized requests `413`. Imported ZIPs additionally enforce member-count, per-member, total-uncompressed-size, and compression-ratio quotas before extraction.
 
 ## 6. Automatic mirror trigger
 

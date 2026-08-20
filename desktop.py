@@ -5,6 +5,7 @@ import sqlite3
 import threading
 import time
 import webbrowser
+from contextlib import closing
 
 import init_db
 from ai_runtime import RUNTIMES, close_codex_app_server
@@ -21,7 +22,7 @@ WINDOW_MARGIN = 24
 
 def load_window_state() -> dict:
     try:
-        with sqlite3.connect(DB_PATH) as c:
+        with closing(sqlite3.connect(DB_PATH)) as c:
             row = c.execute("SELECT value FROM app_meta WHERE key=?", (WINDOW_STATE_KEY,)).fetchone()
         value = json.loads(row[0]) if row else {}
         return value if isinstance(value, dict) else {}
@@ -31,7 +32,7 @@ def load_window_state() -> dict:
 
 def save_window_state(state: dict) -> None:
     try:
-        with sqlite3.connect(DB_PATH) as c:
+        with closing(sqlite3.connect(DB_PATH)) as c:
             c.execute(
                 "INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)",
                 (WINDOW_STATE_KEY, json.dumps(state)),
@@ -111,7 +112,7 @@ def main() -> int:
     init_db.initialize()
     httpd = create_server(0)
     port = httpd.server_address[1]
-    url = f"http://127.0.0.1:{port}"
+    url = f"http://127.0.0.1:{port}/#{httpd.api_token}"
     thread = threading.Thread(target=httpd.serve_forever, name="FamilyHealthHubServer", daemon=True)
     thread.start()
     try:
