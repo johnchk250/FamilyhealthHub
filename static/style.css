@@ -1140,3 +1140,42 @@ input[type="checkbox"],input[type="radio"]{width:auto;max-width:none;padding:0}
   .med-course-footer-row{align-items:stretch;flex-direction:column}
   .med-course-footer-row>button{width:100%}
 }
+/* ========================================================================
+   GLOBAL SEARCH T1-T3 UPGRADE
+   Tokenized ranking, grouped popover, keyboard nav, highlight, full page
+   ======================================================================== */
+.search-results{background:#fff;border:1px solid var(--line);max-height:min(72vh,640px);overflow:auto;padding:0}
+.search-pop-header{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--line);background:#f8faf9;font-size:11px}
+.search-group{border-bottom:1px solid #edf1f2}
+.search-group:last-child{border-bottom:0}
+.search-group-head{display:flex;align-items:center;gap:8px;padding:8px 14px;background:#fbfcfc;border-bottom:1px solid #edf1f2;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.search-group-icon{width:18px;height:18px;display:grid;place-items:center;border-radius:6px;background:#eef4f1;color:var(--accent);font-size:11px}
+.search-group-head .badge{margin-left:auto;background:#eef4f1;color:#2d5a4b;font-size:10px}
+.search-result{padding:10px 14px;cursor:pointer;border-left:3px solid transparent;transition:background .12s,border-color .12s}
+.search-result:hover{background:#f6fbf9}
+.search-result.active{background:#edf6f1;border-left-color:var(--accent);outline:0}
+.search-result-top{display:flex;align-items:center;gap:6px;margin-bottom:2px}
+.search-type{font-size:9px;font-weight:750;letter-spacing:.06em;text-transform:uppercase;color:#6b7d86}
+.search-exact-badge{font-size:9px;background:var(--okbg);color:var(--ok);padding:1px 6px;border-radius:999px;font-weight:700}
+.search-title{font-size:13px;line-height:1.35;font-weight:600}
+.search-meta{margin-top:1px}
+.search-snippet{margin-top:4px;line-height:1.45;color:#334249;background:#f8faf9;border-radius:6px;padding:6px 8px;border:1px solid #edf1f2}
+.search-snippet mark{background:#fff2a8;color:#5a4a00;padding:1px 2px;border-radius:3px;font-weight:600}
+.search-title mark{background:#fff2a8;color:#5a4a00;padding:0 1px;border-radius:3px}
+.search-suggestions{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:10px 14px;background:#fffaf0;border-top:1px solid #f0e6c8}
+.search-suggestions .small{font-weight:600}
+.search-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-top:1px solid var(--line);background:#f8faf9}
+.search-empty .search-suggestions{margin-top:8px}
+.search-result-card mark{background:#fff2a8;color:#5a4a00;padding:0 2px;border-radius:3px;font-weight:600}
+.search-page-controls .search-controls-grid{grid-template-columns:1.6fr 1fr}
+.search-facet-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.search-facets{display:flex;gap:6px;flex-wrap:wrap}
+.search-facets .filter-chip.active{background:var(--accent);border-color:var(--accent);color:#fff}
+.search-page-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 14px;background:#f8faf9;border:1px solid var(--line);border-radius:12px;margin:12px 0}
+.search-page-meta .badge.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+.search-result-card{transition:box-shadow .12s,transform .12s}
+.search-result-card:hover{box-shadow:0 4px 14px rgba(20,34,41,.06);transform:translateY(-1px)}
+@media(max-width:720px){
+  .search-page-controls .search-controls-grid{grid-template-columns:1fr}
+  .search-results{max-height:62vh}
+}

@@ -1,4 +1,5 @@
-const state={people:[],status:null,currentView:'home',currentPerson:null,currentPersonData:null,lastAI:null,currentAISession:null,aiSessions:[],extractionJobs:{},tasks:[],taskFilter:'current',homeRefreshTimer:null,homeRefreshInFlight:false,homeFingerprint:'',openCodeModels:[],openRouterModels:[]};
+const state={people:[],status:null,currentView:'home',currentPerson:null,currentPersonData:null,lastAI:null,currentAISession:null,aiSessions:[],extractionJobs:{},tasks:[],taskFilter:'current',homeRefreshTimer:null,homeRefreshInFlight:false,homeFingerprint:'',openCodeModels:[],openRouterModels:[],searchQuery:'',searchDomains:new Set(),searchPerson:'',searchDateFrom:'',searchDateTo:'',searchOffset:0,searchLimit:20,searchResults:[],searchFacets:{},searchTotal:0,searchSuggestions:[]};
+let searchAbort=null;let searchTimer=null;let searchSelected=-1;
 const HOME_REFRESH_MS=15000;
 const fmt=d=>d||'—';
 const badge=s=>`<span class="badge ${esc(String(s||'unknown').replaceAll(' ','_'))}">${esc(String(s||'unknown').replaceAll('_',' '))}</span>`;
@@ -40,10 +41,240 @@ function startHomeAutoRefresh(){stopHomeAutoRefresh();if(state.currentView==='ho
 function updateHomeRefreshLabel(){const label=$('#homeRefreshStatus');if(label)label.textContent=`Live · Updated ${new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}`}
 async function fetchDashboard(){return api(`/api/dashboard?_=${Date.now()}`)}
 async function refreshHome(quiet=false){if(state.currentView!=='home'||state.homeRefreshInFlight)return;state.homeRefreshInFlight=true;try{const d=await fetchDashboard();const fingerprint=JSON.stringify(d);if(!quiet||fingerprint!==state.homeFingerprint){renderHome(d);state.homeFingerprint=fingerprint}else updateHomeRefreshLabel()}catch(e){console.error('Homepage refresh failed:',e)}finally{state.homeRefreshInFlight=false}}
-async function route(view,pid){if(view==='home')startHomeAutoRefresh();else stopHomeAutoRefresh();state.currentView=view;state.currentPerson=pid?Number(pid):null;document.body.classList.toggle('ai-active',view==='ai');setNav(view,pid);window.scrollTo(0,0);if(view!=='ai')$('#main').className='';try{if(view==='home')return await home();if(view==='inbox')return await inbox();if(view==='documents')return await documents();if(view==='ai')return await aiWorkspace(state.currentPerson||null);if(view==='tasks')return await tasks();if(view==='backup')return await settings('backup');if(view==='people')return await peoplePage();if(view==='settings')return await settings('ai');if(view==='person')return await person(Number(pid));}catch(e){console.error('Route error:',e);$('#main').innerHTML=`<div class="notice danger"><b>Could not open this page.</b><div>${esc(e.message||e)}</div></div>`}}
-function setupSearch(){const inp=$('#globalSearch');let timer;inp.oninput=()=>{clearTimeout(timer);const q=inp.value.trim();if(q.length<2){removeSearch();return}timer=setTimeout(()=>globalSearch(q),250)};inp.onkeydown=e=>{if(e.key==='Escape'){inp.value='';removeSearch()}};document.addEventListener('click',e=>{if(!e.target.closest('.search-wrap')&&!e.target.closest('.search-results'))removeSearch()})}
-function removeSearch(){document.querySelector('.search-results')?.remove()}
-async function globalSearch(q){try{const d=await api('/api/search?q='+encodeURIComponent(q));removeSearch();const items=[];d.documents.forEach(x=>items.push({type:'Document',title:x.title,meta:`${x.person_name||''} · ${fmt(x.date)}`,view:'document',id:x.id}));d.medications.forEach(x=>items.push({type:'Medication',title:`${x.name} ${x.strength||''}`,meta:x.person_name||'',view:'person',id:x.person_id}));d.timeline.forEach(x=>items.push({type:'Timeline',title:x.title,meta:`${x.person_name||''} · ${fmt(x.event_date)}`,view:'person',id:x.person_id}));d.text.slice(0,8).forEach(x=>items.push({type:'Document text',title:x.title,meta:`${x.person_name||''} · ${fmt(x.date)}`,view:'document',id:x.document_id}));const div=document.createElement('div');div.className='search-results';div.innerHTML=items.length?items.slice(0,18).map(i=>`<div class="search-result" ${actionAttrs('searchResult',[i.view,i.id])}><div class="search-type">${esc(i.type)}</div><b>${esc(i.title)}</b><div class="small muted">${esc(i.meta)}</div></div>`).join(''):`<div class="empty" style="border:0">No matches</div>`;$('.topbar').appendChild(div)}catch(e){console.error(e)}}
+async function route(view,pid){if(view==='home')startHomeAutoRefresh();else stopHomeAutoRefresh();state.currentView=view;state.currentPerson=pid?Number(pid):null;document.body.classList.toggle('ai-active',view==='ai');setNav(view,pid);window.scrollTo(0,0);if(view!=='ai')$('#main').className='';try{if(view==='home')return await home();if(view==='inbox')return await inbox();if(view==='documents')return await documents();if(view==='ai')return await aiWorkspace(state.currentPerson||null);if(view==='tasks')return await tasks();if(view==='backup')return await settings('backup');if(view==='people')return await peoplePage();if(view==='settings')return await settings('ai');if(view==='search')return await viewSearch(pid||state.searchQuery);if(view==='person')return await person(Number(pid));}catch(e){console.error('Route error:',e);$('#main').innerHTML=`<div class="notice danger"><b>Could not open this page.</b><div>${esc(e.message||e)}</div></div>`}}
+function highlightText(text,tokens){if(!text||!tokens||!tokens.length)return esc(text||'');let out=esc(text);for(const tok of tokens){if(!tok||tok.length<2)continue;const re=new RegExp('('+tok.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','gi');out=out.replace(re,'<mark>$1</mark>')}return out}
+function setupSearch(){
+  const inp=$('#globalSearch');if(!inp)return;
+  // Enhance placeholder to hint new capabilities
+  inp.placeholder='Search people, medicines, tests, reports, notes…  (try "bp" → blood pressure)';
+  inp.setAttribute('role','combobox');inp.setAttribute('aria-expanded','false');inp.setAttribute('aria-autocomplete','list');
+  const wrap=inp.closest('.search-wrap');if(wrap){wrap.setAttribute('role','search')}
+  inp.oninput=()=>{
+    clearTimeout(searchTimer);
+    const q=inp.value.trim();
+    state.searchQuery=q;
+    searchSelected=-1;
+    if(q.length<2){removeSearch();if(searchAbort){try{searchAbort.abort()}catch{};searchAbort=null}return}
+    searchTimer=setTimeout(()=>globalSearch(q),260);
+  };
+  inp.onkeydown=e=>{
+    const pop=document.querySelector('.search-results');
+    const items=pop?$$('.search-results .search-result'): [];
+    if(e.key==='Escape'){inp.value='';state.searchQuery='';removeSearch();inp.setAttribute('aria-expanded','false');return}
+    if(e.key==='Enter'){
+      if(searchSelected>=0&&items[searchSelected]){e.preventDefault();items[searchSelected].click();return}
+      // Go to full search page
+      e.preventDefault();removeSearch();viewSearch(inp.value.trim());return
+    }
+    if(e.key==='ArrowDown'){
+      e.preventDefault();
+      if(!items.length)return;
+      searchSelected=Math.min(searchSelected+1,items.length-1);
+      items.forEach((el,i)=>el.classList.toggle('active',i===searchSelected));
+      items[searchSelected]?.scrollIntoView({block:'nearest'});
+    }else if(e.key==='ArrowUp'){
+      e.preventDefault();
+      if(!items.length)return;
+      searchSelected=Math.max(searchSelected-1,0);
+      items.forEach((el,i)=>el.classList.toggle('active',i===searchSelected));
+      items[searchSelected]?.scrollIntoView({block:'nearest'});
+    }
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){if(pop)inp.setAttribute('aria-expanded','true')}
+  };
+  // Click outside to dismiss
+  document.addEventListener('click',e=>{if(!e.target.closest('.search-wrap')&&!e.target.closest('.search-results')){removeSearch();inp.setAttribute('aria-expanded','false')}});
+  // Focus to reopen if query present
+  inp.addEventListener('focus',()=>{if(inp.value.trim().length>=2&&!document.querySelector('.search-results'))globalSearch(inp.value.trim())});
+}
+function removeSearch(){const el=document.querySelector('.search-results');if(el)el.remove();const inp=$('#globalSearch');if(inp)inp.setAttribute('aria-expanded','false');if(searchAbort){try{searchAbort.abort()}catch{};searchAbort=null}searchSelected=-1}
+async function globalSearch(q){
+  if(!q||q.trim().length<2){removeSearch();return}
+  // Abort previous request
+  if(searchAbort){try{searchAbort.abort()}catch{}}
+  searchAbort=new AbortController();
+  const tokens=q.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0,12);
+  try{
+    const params=new URLSearchParams({q:q.trim(),limit:'18'});
+    // If filter domains active and we're on search page, respect? For popover, search all
+    const d=await api('/api/search?'+params.toString(),{signal:searchAbort.signal});
+    // Race check: if query changed, discard stale result
+    const current=$('#globalSearch')?.value.trim()||q;
+    if(current!==q.trim())return;
+    removeSearch();
+    const results=d.results||[];
+    const facets=d.facets||{};
+    const suggestions=d.suggestions||[];
+    const total=d.total||results.length;
+    const div=document.createElement('div');
+    div.className='search-results';
+    div.setAttribute('role','listbox');div.setAttribute('aria-label','Search results');
+    // Group by type
+    const typeOrder=['person','document','document_text','condition','medication','test','visit','timeline','action','artifact','ai_session'];
+    const grouped={};
+    for(const r of results){(grouped[r.type]=grouped[r.type]||[]).push(r)}
+    const typeMeta={
+      person:{label:'People',icon:'○',view:'person'},
+      document:{label:'Documents',icon:'▭',view:'document'},
+      document_text:{label:'In-document text',icon:'¶',view:'document'},
+      condition:{label:'Conditions',icon:'⚕',view:'person'},
+      medication:{label:'Medications',icon:'💊',view:'person'},
+      test:{label:'Tests',icon:'🧪',view:'person'},
+      visit:{label:'Visits',icon:'🏥',view:'person'},
+      timeline:{label:'Timeline',icon:'•',view:'person'},
+      action:{label:'Tasks',icon:'✓',view:'person'},
+      artifact:{label:'Artifacts',icon:'✎',view:'ai'},
+      ai_session:{label:'AI sessions',icon:'✦',view:'ai'}
+    };
+    let html='';
+    if(!results.length){
+      html+=`<div class="search-empty"><div class="empty" style="border:0;padding:18px 16px"><b>No matches</b><div class="small muted">Try fewer words, check spelling, or use synonyms like bp → blood pressure.</div>`;
+      if(suggestions.length)html+=`<div class="search-suggestions">${suggestions.map(s=>`<button class="ghost smallbtn" ${actionAttrs('searchUseSuggestion',[s])}>Did you mean <b>${esc(s)}</b>?</button>`).join('')}</div>`;
+      html+=`</div></div>`;
+      // Quick link to full page
+      html+=`<div class="search-footer"><button class="ghost smallbtn" ${actionAttrs('searchNav',[q.trim()])}>Open full search</button></div>`;
+    }else{
+      // Render grouped sections (max 3 per group in popover, then "view all")
+      html+=`<div class="search-pop-header"><span class="small muted">${total} result${total===1?'':'s'}</span><span class="small muted">${Object.keys(facets).length} types</span></div>`;
+      for(const kind of typeOrder){
+        const items=grouped[kind];if(!items||!items.length)continue;
+        const meta=typeMeta[kind]||{label:kind,icon:'•'};
+        html+=`<div class="search-group"><div class="search-group-head"><span class="search-group-icon">${meta.icon}</span><b>${meta.label}</b><span class="badge">${items.length}</span></div>`;
+        for(const r of items.slice(0,3)){
+          const view = r.route?.view||meta.view;
+          const id = r.route?.id||r.id;
+          // For popover, document_text routes to document, others to person/ai as per route
+          let routeView=view, routeId=id;
+          if(r.type==='document_text'){routeView='document';routeId=r.id}
+          // highlight with backend expanded tokens for synonym support
+          const hlTokens=r.matched_tokens&&r.matched_tokens.length?r.matched_tokens:tokens;
+          const titleH=highlightText(r.title||r.name||'Untitled', hlTokens);
+          const snippetH=r.snippet? highlightText(r.snippet, hlTokens):'';
+          const metaLine=[esc(r.person_name||''), r.date?fmt(r.date):'', r.subtype?esc(r.subtype):''].filter(Boolean).join(' · ');
+          html+=`<div class="search-result" role="option" tabindex="-1" ${actionAttrs('searchResult',[routeView,routeId])}><div class="search-result-top"><span class="search-type">${esc(meta.label.slice(0,12))}</span>${r.relevance<=2?'<span class="search-exact-badge">exact</span>':''}</div><div class="search-title">${titleH}</div>${metaLine?`<div class="small muted search-meta">${esc(metaLine)}</div>`:''}${snippetH?`<div class="small search-snippet">${snippetH}</div>`:''}</div>`;
+        }
+        if(items.length>3)html+=`<div class="search-group-more"><button class="ghost smallbtn" ${actionAttrs('searchNav',[q.trim()])}>View ${items.length-3} more in ${meta.label} →</button></div>`;
+        html+=`</div>`;
+      }
+      if(suggestions.length)html+=`<div class="search-suggestions pop-suggestions"><span class="small muted">Did you mean:</span> ${suggestions.map(s=>`<button class="ghost smallbtn" ${actionAttrs('searchUseSuggestion',[s])}>${esc(s)}</button>`).join('')}</div>`;
+      html+=`<div class="search-footer"><button class="primary smallbtn" ${actionAttrs('searchNav',[q.trim()])}>View all ${total} results →</button><span class="small muted">↵ full search</span></div>`;
+    }
+    div.innerHTML=html;
+    $('.topbar').appendChild(div);
+    $('#globalSearch')?.setAttribute('aria-expanded','true');
+    searchSelected=-1;
+  }catch(e){
+    if(e.name==='AbortError')return;
+    console.error(e);
+    // Don't remove existing popover on error to avoid flicker
+  }
+}
+async function viewSearch(q){
+  const query=(q!=null?String(q):'').trim() || state.searchQuery || ($('#globalSearch')?.value||'').trim();
+  state.searchQuery=query;
+  // Ensure search view state
+  state.currentView='search';
+  setNav('search');
+  document.body.classList.remove('ai-active');
+  $('#main').className='';
+  window.scrollTo(0,0);
+  await renderSearchPage();
+}
+async function renderSearchPage(){
+  const q=state.searchQuery||'';
+  const inpVal=$('#globalSearch')?.value||'';
+  if(inpVal!==q && $('#globalSearch'))$('#globalSearch').value=q;
+  const offset=state.searchOffset||0;
+  const limit=state.searchLimit||20;
+  const domains=state.searchDomains&&state.searchDomains.size?[...state.searchDomains].join(','):'';
+  const person_id=state.searchPerson||'';
+  const date_from=state.searchDateFrom||'';
+  const date_to=state.searchDateTo||'';
+  $('#main').innerHTML=`<div class="page-head"><div><div class="eyebrow">Search vault</div><h1>Search</h1><p>Typed search across people, documents, conditions, medications, tests, visits, timeline, tasks and AI sessions. Uses tokenized matching, synonym expansion (bp→blood pressure) and relevance ranking.</p></div></div>
+  <div class="card search-page-controls">
+    <div class="form-grid search-controls-grid">
+      <label><span class="field-label">Query</span><div style="display:flex;gap:8px"><input id="searchPageInput" value="${esc(q)}" placeholder="e.g. blood pressure, metformin, LDL, hyperlipidemia" style="flex:1"><button class="primary" id="searchPageGo">Search</button></div></label>
+      <label><span class="field-label">Person</span><select id="searchPersonSel"><option value="">Everyone</option>${state.people.map(p=>`<option value="${p.id}" ${String(state.searchPerson)===String(p.id)?'selected':''}>${esc(p.name)}</option>`).join('')}<option value="__none__" ${state.searchPerson==='__none__'?'selected':''}>Unassigned</option></select></label>
+    </div>
+    <div class="form-grid" style="margin-top:10px">
+      <label><span class="field-label">From date</span><input type="date" id="searchFrom" value="${esc(date_from)}"></label>
+      <label><span class="field-label">To date</span><input type="date" id="searchTo" value="${esc(date_to)}"></label>
+    </div>
+    <div class="search-facet-row" style="margin-top:14px">
+      <span class="small muted" style="font-weight:700">Filter types:</span>
+      <div class="search-facets">
+        ${['person','document','document_text','condition','medication','test','visit','timeline','action','artifact','ai_session'].map(k=>{
+          const label={person:'People',document:'Docs',document_text:'Text',condition:'Conditions',medication:'Meds',test:'Tests',visit:'Visits',timeline:'Timeline',action:'Tasks',artifact:'Artifacts',ai_session:'AI'}[k]||k;
+          const active=state.searchDomains.has(k)?'active':'';return `<button class="filter-chip ${active}" data-domain="${k}">${label}</button>`;
+        }).join('')}
+        <button class="ghost smallbtn" id="searchClearDomains">Clear</button>
+      </div>
+    </div>
+  </div>
+  <div id="searchPageResults"><div class="empty">Enter a query to search.</div></div>`;
+  // Bind controls
+  const go=()=>{const v=$('#searchPageInput')?.value.trim()||'';state.searchQuery=v;state.searchOffset=0;state.searchPerson=$('#searchPersonSel')?.value||'';state.searchDateFrom=$('#searchFrom')?.value||'';state.searchDateTo=$('#searchTo')?.value||'';renderSearchPage()};
+  $('#searchPageGo').onclick=go;
+  $('#searchPageInput').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();go()}};
+  $('#searchPersonSel').onchange=e=>{state.searchPerson=e.target.value;state.searchOffset=0;renderSearchPage()};
+  $('#searchFrom').onchange=e=>{state.searchDateFrom=e.target.value;state.searchOffset=0;renderSearchPage()};
+  $('#searchTo').onchange=e=>{state.searchDateTo=e.target.value;state.searchOffset=0;renderSearchPage()};
+  $$('.search-facets .filter-chip').forEach(b=>b.onclick=()=>{const d=b.dataset.domain;if(state.searchDomains.has(d))state.searchDomains.delete(d);else state.searchDomains.add(d);b.classList.toggle('active');state.searchOffset=0;renderSearchPage()});
+  $('#searchClearDomains').onclick=()=>{state.searchDomains.clear();$$('.search-facets .filter-chip').forEach(b=>b.classList.remove('active'));state.searchOffset=0;renderSearchPage()};
+  if(!q||q.length<2){
+    $('#searchPageResults').innerHTML=`<div class="card empty">Type at least 2 characters to search. Try <b>htn</b>, <b>bp</b>, <b>ldl</b> or <b>metformin</b>.</div>`;
+    return;
+  }
+  $('#searchPageResults').innerHTML=`<div class="card empty">Searching <b>${esc(q)}</b>…</div>`;
+  try{
+    const params=new URLSearchParams({q,limit:String(limit),offset:String(offset)});
+    if(state.searchPerson)params.set('person_id',state.searchPerson==='__none__'?'0':state.searchPerson);
+    if(state.searchDateFrom)params.set('date_from',state.searchDateFrom);
+    if(state.searchDateTo)params.set('date_to',state.searchDateTo);
+    if(state.searchDomains.size)params.set('domains',[...state.searchDomains].join(','));
+    const d=await api('/api/search?'+params.toString());
+    state.searchResults=d.results||[];
+    state.searchFacets=d.facets||{};
+    state.searchTotal=d.total||0;
+    state.searchSuggestions=d.suggestions||[];
+    const tokens=q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const typeLabel={person:'People',document:'Documents',document_text:'Document text',condition:'Conditions',medication:'Medications',test:'Tests',visit:'Visits',timeline:'Timeline',action:'Tasks',artifact:'Artifacts',ai_session:'AI sessions'};
+    const groupOrder=['person','document','document_text','condition','medication','test','visit','timeline','action','artifact','ai_session'];
+    const grouped={};for(const r of state.searchResults)(grouped[r.type]=grouped[r.type]||[]).push(r);
+    let html=`<div class="search-page-meta"><span class="badge">${state.searchTotal} total</span> ${Object.entries(state.searchFacets).map(([k,v])=>`<span class="badge ${state.searchDomains.has(k)?'active':''}">${typeLabel[k]||k}: ${v}</span>`).join(' ')} ${d.query?`<span class="small muted">for “${esc(d.query)}”</span>`:''}</div>`;
+    if(state.searchSuggestions.length)html+=`<div class="notice">Did you mean: ${state.searchSuggestions.map(s=>`<button class="ghost smallbtn" ${actionAttrs('searchSetQuery',[s])}>${esc(s)}</button>`).join(' ')}</div>`;
+    if(!state.searchResults.length){
+      html+=`<div class="card empty"><b>No matches for “${esc(q)}”</b><div class="small muted">Try fewer keywords, check spelling, or use synonyms like bp → blood pressure, htn → hypertension, dm → diabetes.</div></div>`;
+    }else{
+      for(const kind of groupOrder){
+        const items=grouped[kind];if(!items||!items.length)continue;
+        html+=`<div class="section"><div class="section-head"><h2>${typeLabel[kind]||kind} <span class="badge">${items.length}${state.searchFacets[kind]&&state.searchFacets[kind]>items.length?` / ${state.searchFacets[kind]}`:''}</span></h2></div><div class="record-stack">`;
+        for(const r of items){
+          const route = r.route||{view:'person',id:r.person_id};
+          let view=route.view, id=route.id;
+          if(r.type==='document_text'){view='document';id=r.id}
+          const hl=r.matched_tokens&&r.matched_tokens.length?r.matched_tokens:tokens;
+          const titleH=highlightText(r.title||'Untitled', hl);
+          const snippetH=r.snippet? highlightText(r.snippet, hl):'';
+          const meta=[r.person_name?esc(r.person_name):'', r.date?fmt(r.date):'', r.subtype?esc(r.subtype):'', r.relevance!=null?`relevance ${r.relevance}`:''].filter(Boolean).join(' · ');
+          html+=`<div class="record-card search-result-card" style="cursor:pointer" ${actionAttrs('searchResult',[view,id])}><div class="record-card-head"><div class="record-card-heading"><div class="record-kicker">${esc(typeLabel[kind]||kind)}</div><h3>${titleH}</h3><div class="small muted">${esc(meta)}</div>${snippetH?`<div class="record-long-text small" style="margin-top:6px">${snippetH}</div>`:''}</div><div class="record-badges"><span class="badge">${esc(r.type)}</span>${r.relevance<=2?'<span class="badge ok">exact</span>':''}</div></div></div>`;
+        }
+        html+=`</div></div>`;
+      }
+      // Pagination
+      const pages=Math.ceil(state.searchTotal/limit);
+      const cur=Math.floor(offset/limit)+1;
+      if(pages>1){
+        html+=`<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><span class="small muted">Page ${cur} of ${pages} · ${state.searchTotal} results</span><div style="display:flex;gap:8px">`;
+        if(offset>0)html+=`<button class="secondary smallbtn" ${actionAttrs('searchPrev',[])}>← Prev</button>`;
+        if(offset+limit<state.searchTotal)html+=`<button class="secondary smallbtn" ${actionAttrs('searchNext',[])}>Next →</button>`;
+        html+=`</div></div>`;
+      }
+    }
+    $('#searchPageResults').innerHTML=html;
+  }catch(e){
+    $('#searchPageResults').innerHTML=`<div class="notice danger">Search failed: ${esc(e.message||e)}</div>`;
+  }
+}
 const TASK_TYPE_HINTS={
   test:'Record the result when it comes back — see the Tests tab.',
   appointment:'Log the visit after it happens (Visits tab).',
@@ -948,6 +1179,59 @@ async function deleteCanonicalModal(entityType, entityId, label) {
   }
 }
 
+async function deletePersonModal(personId, personName) {
+  const pid = Number(personId);
+  const name = personName || 'this person';
+  modal('Remove person', `
+    <div class="notice danger" style="margin-bottom:14px">
+      <b>Are you sure you want to remove ${esc(name)}?</b>
+      <div style="margin-top:6px">This will remove this person from your family workspace along with their assigned conditions, medications, tests, visits, timeline records, and tasks.</div>
+    </div>
+    <p class="small muted">Source documents will remain safely in your vault.</p>
+    <div class="toolbar" style="margin-top:16px;justify-content:flex-end">
+      <button class="ghost" type="button" data-action="closeModal">Cancel</button>
+      <button class="primary" id="confirmDeletePersonBtn" style="background:var(--danger,#9c3541);border-color:var(--danger,#9c3541)" type="button">Remove person</button>
+    </div>
+  `);
+  const btn = $('#confirmDeletePersonBtn');
+  if (btn) {
+    btn.onclick = async () => {
+      try {
+        await busy(btn, async () => {
+          await post(`/api/person/${pid}/delete`);
+          closeModal();
+          toast(`Removed ${name}`);
+          await refreshPeople();
+          if (state.currentView === 'person' && Number(state.currentPerson) === pid) {
+            route('people');
+          } else if (state.currentView === 'people') {
+            peoplePage();
+          } else if (state.currentView === 'home') {
+            route('home');
+          }
+        }, 'Removing…');
+      } catch (e) {
+        err(e);
+      }
+    };
+  }
+}
+
+async function deleteRelationshipModal(relId, description) {
+  const rid = Number(relId);
+  const desc = description || 'this relationship';
+  if (!confirm(`Are you sure you want to remove the relationship: "${desc}"?`)) return;
+  try {
+    await post(`/api/relationship/${rid}/delete`);
+    toast('Relationship removed');
+    if (state.currentView === 'people') {
+      peoplePage();
+    }
+  } catch (e) {
+    err(e);
+  }
+}
+
 async function tasks(){const as=await api('/api/actions');state.tasks=as;$('#main').innerHTML=`<div class="page-head"><div><div class="eyebrow">Coordination</div><h1>Current attention</h1><p>Only concrete next steps that still need attention appear here. Low-signal, conditional, stale, or duplicate extracted recommendations stay preserved quietly in history.</p></div><button class="primary" data-action="newTask">＋ New task</button></div><div class="toolbar task-filters" id="taskFilters">${[['current','Current'],['overdue','Overdue'],['week','Due this week'],['results','With results']].map(x=>`<button class="filter-chip ${state.taskFilter===x[0]?'active':''}" data-f="${x[0]}">${x[1]}</button>`).join('')}<select id="taskPersonFilter"><option value="">All people</option>${state.people.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select><select id="taskTypeFilter"><option value="">All types</option>${['task','test','appointment','followup','medication','document','other'].map(x=>`<option value="${x}">${x}</option>`).join('')}</select></div><div id="taskGroups"></div><div id="taskArchive"></div>`;bindTaskFilters();renderTaskList()}
 function bindTaskFilters(){$$('#taskFilters [data-f]').forEach(b=>b.onclick=()=>{state.taskFilter=b.dataset.f;$$('#taskFilters [data-f]').forEach(x=>x.classList.toggle('active',x===b));renderTaskList()});$('#taskPersonFilter').onchange=renderTaskList;$('#taskTypeFilter').onchange=renderTaskList}
 function renderTaskList(){const box=$('#taskGroups');if(!box)return;const f=state.taskFilter||'current',pid=Number($('#taskPersonFilter')?.value)||null,type=$('#taskTypeFilter')?.value||null;const today=new Date();today.setHours(0,0,0,0);const in7=new Date(today);in7.setDate(in7.getDate()+7);const list=(state.tasks||[]).filter(a=>{if(!isAttentionAction(a))return false;if(pid!=null&&a.person_id!==pid)return false;if(type&&a.action_type!==type)return false;if(f==='overdue')return !!a.due_date&&new Date(a.due_date+'T00:00:00')<today;if(f==='week'){const d=a.due_date?new Date(a.due_date+'T00:00:00'):null;return !!d&&d>=today&&d<=in7}if(f==='results')return hasResult(a);return true});const groups={};list.forEach(a=>{const k=a.person_id||0;(groups[k]=groups[k]||{name:a.person_name||'Family / unassigned',items:[]}).items.push(a)});const ordered=Object.values(groups).sort((x,y)=>x.name.localeCompare(y.name));box.innerHTML=ordered.map(g=>`<div class="section"><div class="section-head task-group-head"><h2>${esc(g.name)}</h2><span class="small muted">${g.items.length} current</span></div><div class="card">${g.items.map(actionHTML).join('')}</div></div>`).join('')||'<div class="empty">Nothing currently needs attention in this view.</div>';const background=(state.tasks||[]).filter(a=>isOpenAction(a)&&!isAttentionAction(a));const arch=(state.tasks||[]).filter(a=>!isOpenAction(a));let extra='';if(background.length)extra+=`<details class="card" style="margin-top:14px"><summary><b>Quiet background (${background.length})</b> <span class="small muted">preserved, not current attention</span></summary><div class="notice" style="margin-top:10px">These recommendations were not deleted or marked complete. They are simply excluded from the active queue because they are conditional, low-signal, undated/stale, or otherwise lack a concrete current obligation.</div><div style="margin-top:10px">${background.map(actionHTML).join('')}</div></details>`;if(arch.length)extra+=`<details class="card" style="margin-top:14px"><summary><b>Completed / archived (${arch.length})</b></summary><div style="margin-top:10px">${arch.map(actionHTML).join('')}</div></details>`;$('#taskArchive').innerHTML=extra}
@@ -957,7 +1241,7 @@ function newTask(pid=''){modal('New task',taskFormHTML({person_id:pid,action_typ
 const CURRENT_MEDICATION_STATUSES=new Set(['active','needs_confirmation','on_hold']);
 function isCurrentMedication(m){return CURRENT_MEDICATION_STATUSES.has(String(m.status||'').trim().toLowerCase())}
 function medicationHistoryHTML(ms){if(!ms.length)return '';return `<details class="medication-history-drawer"><summary><span class="medication-history-title"><b>Medication history</b><span class="small muted">completed, discontinued, or historical · ${ms.length} medication${ms.length===1?'':'s'}</span></span><span class="medication-history-toggle">Show history</span></summary><div class="medication-history-body">${medTable(ms,true)}</div></details>`}
-async function person(id,tab='overview'){state.currentPersonTab=tab;const d=await api('/api/person/'+id),p=d.person;state.currentPerson=id;state.currentPersonData=d;setNav('person',id);$('#main').innerHTML=`<div class="page-head person-page-head"><div><div class="eyebrow">${esc(p.relation)}</div><h1>${esc(p.name)}</h1><p>${esc(p.overview||'Longitudinal family health record')}</p></div><div class="toolbar"><a class="btn" href="/api/ai_packet/${id}">Export handoff</a><button class="secondary" ${actionAttrs('openAIForPerson',[id], 'click')}>✦ Ask about ${esc(p.name)}</button><button class="secondary" ${actionAttrs('newTask',[id], 'click')}>＋ Task</button></div></div>${p.notes?`<div class="notice warn"><b>Archive note:</b> ${esc(p.notes)}</div>`:''}<div class="tabs">${[['overview','Overview'],['timeline','Timeline'],['meds','Medications'],['tests','Tests'],['docs','Documents'],['visits','Visits']].map(x=>`<button class="${tab===x[0]?'active':''}" ${actionAttrs('person',[id,x[0]], 'click')}>${x[1]}</button>`).join('')}</div><div id="personTab"></div>`;let html='';if(tab==='overview')html=`<div class="overview-columns"><div class="overview-column overview-column-left"><section class="card problem-card overview-card"><h2>Problem list</h2><div class="clinical-list">${d.conditions.map(c=>`<div class="clinical-item"><div class="clinical-item-main"><div class="clinical-title"><b>${esc(c.name)}</b> ${badge(c.status)}</div>${c.notes?`<div class="small muted clinical-note">${esc(c.notes)}</div>`:''}<div class="clinical-meta">${badge(c.verification)}</div></div><div class="clinical-item-actions row-actions"><button class="ghost smallbtn" ${actionAttrs('editCanonicalModal',["condition",c.id,c], 'click')}>Edit</button><button class="ghost smallbtn" ${actionAttrs('viewRevisionsModal',['condition',c.id,c.name], 'click')}>History</button><button class="ghost smallbtn danger-text" ${actionAttrs('deleteCanonicalModal',['condition',c.id,c.name], 'click')}>Delete</button></div></div>`).join('')||'<div class="empty">No structured conditions.</div>'}</div></section><section class="overview-panel overview-medicines"><div class="section-head"><h2>Current / uncertain medicines</h2>${d.medications.some(isCurrentMedication)?'<button class="ghost smallbtn" data-action="openMedicationCourseModal">Update course</button>':''}</div>${medTable(d.medications.filter(isCurrentMedication).slice(0,10),false,true)}</section></div><div class="overview-column overview-column-right"><section class="card attention-card overview-card"><h2>Current attention</h2>${d.actions.filter(isAttentionAction).map(a=>actionHTML({...a,person_name:p.name})).join('')||'<div class="empty">No open tasks.</div>'}</section><section class="overview-panel overview-tests"><div class="section-head"><h2>Recent tests</h2></div>${testTable(d.tests.slice(0,10),true)}</section></div></div>`;if(tab==='timeline')html=timeline(d.timeline);if(tab==='meds'){const currentMedications=d.medications.filter(isCurrentMedication),historicalMedications=d.medications.filter(m=>!isCurrentMedication(m)),currentCount=currentMedications.length;html=`<div class="notice warn">Medication status is an organizer field, not a treatment instruction. Verify unclear brands/doses against the original or a clinician/pharmacist.</div><div class="section-head medication-section-head"><div><h2>Current medications</h2><p>${currentCount?`${currentCount} active or unresolved medication${currentCount===1?'':'s'} shown here. Completed and historical courses are kept below for reference.`:'No active or unresolved medications recorded.'}</p></div>${currentCount?`<button class="primary" data-action="openMedicationCourseModal">✓ Update medication course</button>`:''}</div>${medTable(currentMedications,true)}${medicationHistoryHTML(historicalMedications)}`;}if(tab==='tests')html=testTable(d.tests);if(tab==='docs')html=`<div class="card document-list-card">${d.documents.map(x=>docRow({...x,primary_person:p.name})).join('')||'<div class="empty">No documents.</div>'}</div>`;if(tab==='visits')html=d.visits.map(v=>`<article class="card visit-card"><div class="visit-card-head"><div class="visit-card-main"><div class="small muted">${fmt(v.visit_date)} · ${esc(v.doctor||'doctor not recorded')} · ${esc(v.specialty||'')}</div><h3>${esc(v.reason||'Visit')}</h3></div><div class="row-actions visit-card-actions"><button class="ghost smallbtn" ${actionAttrs('editCanonicalModal',["visit",v.id,v], 'click')}>Edit</button><button class="ghost smallbtn" ${actionAttrs('viewRevisionsModal',['visit',v.id,v.reason||'Visit'], 'click')}>History</button><button class="ghost smallbtn danger-text" ${actionAttrs('deleteCanonicalModal',['visit',v.id,v.reason||'Visit'], 'click')}>Delete</button></div></div>${v.findings?`<p><b>Findings:</b> ${esc(v.findings)}</p>`:''}${v.plan?`<p><b>Plan:</b> ${esc(v.plan)}</p>`:''}<div class="visit-card-meta">${badge(v.verification)}</div></article>`).join('')||'<div class="empty">No structured visits.</div>';$('#personTab').innerHTML=html}
+async function person(id,tab='overview'){state.currentPersonTab=tab;const d=await api('/api/person/'+id),p=d.person;state.currentPerson=id;state.currentPersonData=d;setNav('person',id);$('#main').innerHTML=`<div class="page-head person-page-head"><div><div class="eyebrow">${esc(p.relation)}</div><h1>${esc(p.name)}</h1><p>${esc(p.overview||'Longitudinal family health record')}</p></div><div class="toolbar"><a class="btn" href="/api/ai_packet/${id}">Export handoff</a><button class="secondary" ${actionAttrs('openAIForPerson',[id], 'click')}>✦ Ask about ${esc(p.name)}</button><button class="secondary" ${actionAttrs('newTask',[id], 'click')}>＋ Task</button><button class="ghost danger-text" ${actionAttrs('deletePersonModal',[id,p.name], 'click')} title="Remove ${esc(p.name)}">Remove person</button></div></div>${p.notes?`<div class="notice warn"><b>Archive note:</b> ${esc(p.notes)}</div>`:''}<div class="tabs">${[['overview','Overview'],['timeline','Timeline'],['meds','Medications'],['tests','Tests'],['docs','Documents'],['visits','Visits']].map(x=>`<button class="${tab===x[0]?'active':''}" ${actionAttrs('person',[id,x[0]], 'click')}>${x[1]}</button>`).join('')}</div><div id="personTab"></div>`;let html='';if(tab==='overview')html=`<div class="overview-columns"><div class="overview-column overview-column-left"><section class="card problem-card overview-card"><h2>Problem list</h2><div class="clinical-list">${d.conditions.map(c=>`<div class="clinical-item"><div class="clinical-item-main"><div class="clinical-title"><b>${esc(c.name)}</b> ${badge(c.status)}</div>${c.notes?`<div class="small muted clinical-note">${esc(c.notes)}</div>`:''}<div class="clinical-meta">${badge(c.verification)}</div></div><div class="clinical-item-actions row-actions"><button class="ghost smallbtn" ${actionAttrs('editCanonicalModal',["condition",c.id,c], 'click')}>Edit</button><button class="ghost smallbtn" ${actionAttrs('viewRevisionsModal',['condition',c.id,c.name], 'click')}>History</button><button class="ghost smallbtn danger-text" ${actionAttrs('deleteCanonicalModal',['condition',c.id,c.name], 'click')}>Delete</button></div></div>`).join('')||'<div class="empty">No structured conditions.</div>'}</div></section><section class="overview-panel overview-medicines"><div class="section-head"><h2>Current / uncertain medicines</h2>${d.medications.some(isCurrentMedication)?'<button class="ghost smallbtn" data-action="openMedicationCourseModal">Update course</button>':''}</div>${medTable(d.medications.filter(isCurrentMedication).slice(0,10),false,true)}</section></div><div class="overview-column overview-column-right"><section class="card attention-card overview-card"><h2>Current attention</h2>${d.actions.filter(isAttentionAction).map(a=>actionHTML({...a,person_name:p.name})).join('')||'<div class="empty">No open tasks.</div>'}</section><section class="overview-panel overview-tests"><div class="section-head"><h2>Recent tests</h2></div>${testTable(d.tests.slice(0,10),true)}</section></div></div>`;if(tab==='timeline')html=timeline(d.timeline);if(tab==='meds'){const currentMedications=d.medications.filter(isCurrentMedication),historicalMedications=d.medications.filter(m=>!isCurrentMedication(m)),currentCount=currentMedications.length;html=`<div class="notice warn">Medication status is an organizer field, not a treatment instruction. Verify unclear brands/doses against the original or a clinician/pharmacist.</div><div class="section-head medication-section-head"><div><h2>Current medications</h2><p>${currentCount?`${currentCount} active or unresolved medication${currentCount===1?'':'s'} shown here. Completed and historical courses are kept below for reference.`:'No active or unresolved medications recorded.'}</p></div>${currentCount?`<button class="primary" data-action="openMedicationCourseModal">✓ Update medication course</button>`:''}</div>${medTable(currentMedications,true)}${medicationHistoryHTML(historicalMedications)}`;}if(tab==='tests')html=testTable(d.tests);if(tab==='docs')html=`<div class="card document-list-card">${d.documents.map(x=>docRow({...x,primary_person:p.name})).join('')||'<div class="empty">No documents.</div>'}</div>`;if(tab==='visits')html=d.visits.map(v=>`<article class="card visit-card"><div class="visit-card-head"><div class="visit-card-main"><div class="small muted">${fmt(v.visit_date)} · ${esc(v.doctor||'doctor not recorded')} · ${esc(v.specialty||'')}</div><h3>${esc(v.reason||'Visit')}</h3></div><div class="row-actions visit-card-actions"><button class="ghost smallbtn" ${actionAttrs('editCanonicalModal',["visit",v.id,v], 'click')}>Edit</button><button class="ghost smallbtn" ${actionAttrs('viewRevisionsModal',['visit',v.id,v.reason||'Visit'], 'click')}>History</button><button class="ghost smallbtn danger-text" ${actionAttrs('deleteCanonicalModal',['visit',v.id,v.reason||'Visit'], 'click')}>Delete</button></div></div>${v.findings?`<p><b>Findings:</b> ${esc(v.findings)}</p>`:''}${v.plan?`<p><b>Plan:</b> ${esc(v.plan)}</p>`:''}<div class="visit-card-meta">${badge(v.verification)}</div></article>`).join('')||'<div class="empty">No structured visits.</div>';$('#personTab').innerHTML=html}
 
 function timeline(items){return `<div class="timeline">${items.map(t=>`<div class="event"><div class="event-date">${fmt(t.event_date)} · ${esc(t.event_type)}</div><h4>${esc(t.title)} ${badge(t.verification)}</h4><p>${esc(t.summary||'')}</p><div class="event-actions row-actions">${t.source_document_id?`<button class="ghost smallbtn" ${actionAttrs('openDocument',[t.source_document_id], 'click')}>Open source</button>`:''}<button class="ghost smallbtn" ${actionAttrs('editCanonicalModal',["timeline",t.id,t], 'click')}>Edit</button><button class="ghost smallbtn" ${actionAttrs('viewRevisionsModal',['timeline',t.id,t.title], 'click')}>History</button><button class="ghost smallbtn danger-text" ${actionAttrs('deleteCanonicalModal',['timeline',t.id,t.title], 'click')}>Delete</button></div></div>`).join('')||'<div class="empty">No timeline events.</div>'}</div>`}
 
@@ -1169,7 +1453,118 @@ function testTable(ts,compact=false){
 }
 
 async function setTest(id,status){if(!status)return;try{await post(`/api/test/${id}/status`,{status,event_date:localISODate()});toast('Investigation lifecycle updated');person(state.currentPerson,'tests')}catch(e){err(e)}}
-async function peoplePage(){const rels=await api('/api/relationships');$('#main').innerHTML=`<div class="page-head"><div><div class="eyebrow">Family graph</div><h1>People & relationships</h1><p>Biological relationships are stored explicitly so Family Health Hub can compare first-degree relatives without guessing family structure.</p></div></div><div class="grid grid-2 people-form-grid"><div class="form-card"><h2>Add person</h2><form id="personForm"><div class="form-grid"><label><span class="field-label">Name</span><input name="name" required></label><label><span class="field-label">Relationship label</span><input name="relation" placeholder="Self, Father, Mother…" required></label></div><div class="form-grid"><label><span class="field-label">Sex (optional)</span><select name="sex"><option value="">Unknown / not recorded</option><option>Male</option><option>Female</option><option>Other</option></select></label><label><span class="field-label">Date of birth</span><input name="date_of_birth" type="date"></label></div><label><span class="field-label">Overview</span><textarea name="overview"></textarea></label><button class="primary">Add person</button></form></div><div class="form-card"><h2>Add relationship</h2><form id="relForm"><div class="form-grid"><label><span class="field-label">Person A</span><select name="person_a_id">${personOptions()}</select></label><label><span class="field-label">Person B</span><select name="person_b_id">${personOptions()}</select></label></div><div class="form-grid"><label><span class="field-label">A is B's… / relationship</span><input name="relationship_type" placeholder="biological father, sibling…" required></label><label><span class="field-label">Biological relationship?</span><select name="biological"><option value="unknown">Unknown / not applicable</option><option value="1">Yes</option><option value="0">No</option></select></label></div><button class="primary">Save relationship</button></form></div></div><div class="section"><h2>Saved relationships</h2><div class="card">${rels.map(r=>`<div class="doc-row"><div class="doc-icon">↔</div><div><b>${esc(r.person_a)}</b> → ${esc(r.relationship_type)} → <b>${esc(r.person_b)}</b><div class="small muted">biological: ${r.biological==null?'unknown':r.biological?'yes':'no'} · ${esc(r.certainty)}</div></div><div></div></div>`).join('')||'<div class="empty">No explicit relationships yet.</div>'}</div></div>`;$('#personForm').onsubmit=async e=>{e.preventDefault();try{await post('/api/person',Object.fromEntries(new FormData(e.target).entries()));toast('Person added');await refreshPeople();peoplePage()}catch(x){err(x)}};$('#relForm').onsubmit=async e=>{e.preventDefault();try{await post('/api/relationship',Object.fromEntries(new FormData(e.target).entries()));toast('Relationship saved');peoplePage()}catch(x){err(x)}}}
+async function peoplePage(){
+  const rels = await api('/api/relationships');
+  await refreshPeople();
+  $('#main').innerHTML = `
+    <div class="page-head">
+      <div>
+        <div class="eyebrow">Family graph</div>
+        <h1>People & relationships</h1>
+        <p>Biological relationships are stored explicitly so Family Health Hub can compare first-degree relatives without guessing family structure.</p>
+      </div>
+    </div>
+    <div class="section" style="margin-top:0;margin-bottom:24px">
+      <div class="section-head">
+        <h2>Family members (${state.people.length})</h2>
+      </div>
+      <div class="grid grid-3 people-grid">
+        ${state.people.map(p=>`
+          <div class="card person-card" style="cursor:default">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start">
+              <div class="relation">${esc(p.relation)}</div>
+              <button class="ghost smallbtn danger-text" ${actionAttrs('deletePersonModal',[p.id,p.name], 'click')} title="Remove ${esc(p.name)}" style="padding:2px 6px">Remove</button>
+            </div>
+            <h3 style="margin-top:4px">${esc(p.name)}</h3>
+            <div class="small muted" style="min-height:36px">${esc(p.overview||'No overview recorded.')}</div>
+            <div class="mini-row" style="align-items:center;justify-content:space-between;margin-top:12px">
+              <span>${p.sex?esc(p.sex):'Sex unrecorded'} · ${p.date_of_birth?esc(p.date_of_birth):(p.approx_age?`Age ~${esc(p.approx_age)}`:'Age unrecorded')}</span>
+              <button class="secondary smallbtn" ${actionAttrs('route',['person',p.id], 'click')}>Open profile →</button>
+            </div>
+          </div>
+        `).join('')||'<div class="empty">No family members yet. Add your first member below.</div>'}
+      </div>
+    </div>
+    <div class="grid grid-2 people-form-grid">
+      <div class="form-card">
+        <h2>Add person</h2>
+        <form id="personForm">
+          <div class="form-grid">
+            <label><span class="field-label">Name</span><input name="name" required></label>
+            <label><span class="field-label">Relationship label</span><input name="relation" placeholder="Self, Father, Mother…" required></label>
+          </div>
+          <div class="form-grid">
+            <label><span class="field-label">Sex (optional)</span>
+              <select name="sex">
+                <option value="">Unknown / not recorded</option>
+                <option>Male</option>
+                <option>Female</option>
+                <option>Other</option>
+              </select>
+            </label>
+            <label><span class="field-label">Date of birth</span><input name="date_of_birth" type="date"></label>
+          </div>
+          <label><span class="field-label">Overview</span><textarea name="overview"></textarea></label>
+          <button class="primary">Add person</button>
+        </form>
+      </div>
+      <div class="form-card">
+        <h2>Add relationship</h2>
+        <form id="relForm">
+          <div class="form-grid">
+            <label><span class="field-label">Person A</span><select name="person_a_id">${personOptions()}</select></label>
+            <label><span class="field-label">Person B</span><select name="person_b_id">${personOptions()}</select></label>
+          </div>
+          <div class="form-grid">
+            <label><span class="field-label">A is B's… / relationship</span><input name="relationship_type" placeholder="biological father, sibling…" required></label>
+            <label><span class="field-label">Biological relationship?</span>
+              <select name="biological">
+                <option value="unknown">Unknown / not applicable</option>
+                <option value="1">Yes</option>
+                <option value="0">No</option>
+              </select>
+            </label>
+          </div>
+          <button class="primary">Save relationship</button>
+        </form>
+      </div>
+    </div>
+    <div class="section">
+      <h2>Saved relationships</h2>
+      <div class="card">
+        ${rels.map(r=>`
+          <div class="doc-row">
+            <div class="doc-icon">↔</div>
+            <div>
+              <b>${esc(r.person_a)}</b> → ${esc(r.relationship_type)} → <b>${esc(r.person_b)}</b>
+              <div class="small muted">biological: ${r.biological==null?'unknown':r.biological?'yes':'no'} · ${esc(r.certainty)}</div>
+            </div>
+            <div class="doc-actions">
+              <button class="ghost smallbtn danger-text" ${actionAttrs('deleteRelationshipModal',[r.id,`${r.person_a} → ${r.relationship_type} → ${r.person_b}`], 'click')} title="Remove relationship">✕</button>
+            </div>
+          </div>
+        `).join('')||'<div class="empty">No explicit relationships yet.</div>'}
+      </div>
+    </div>
+  `;
+  $('#personForm').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await post('/api/person', Object.fromEntries(new FormData(e.target).entries()));
+      toast('Person added');
+      await refreshPeople();
+      peoplePage();
+    } catch (x) { err(x); }
+  };
+  $('#relForm').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await post('/api/relationship', Object.fromEntries(new FormData(e.target).entries()));
+      toast('Relationship saved');
+      peoplePage();
+    } catch (x) { err(x); }
+  };
+}
 function selectOnlyPerson(id){$$('.ai-person').forEach(c=>c.checked=Number(c.value)===Number(id))}
 function aiSessionListHTML(){return (state.aiSessions||[]).length?state.aiSessions.map(s=>`<button class="ai-session-item ${Number(state.currentAISession)===Number(s.id)?'active':''}" ${actionAttrs('openAISession',[s.id], 'click')}><b>${esc(s.title)}</b><span>${s.message_count||0} messages · ${esc((s.last_message_at||s.updated_at||'').replace('T',' ').slice(0,16))}</span></button>`).join(''):'<div class="small muted" style="padding:8px 2px">No investigations yet.</div>'}
 function renderMarkdown(src){if(!src)return '';try{let text=String(src).replace(/\r\n/g,'\n');text=text.replace(/\$([^$]+)\$/g,(_,math)=>math.replace(/\\times/g,'×').replace(/\\rightarrow/g,'→').replace(/\\leftarrow/g,'←').replace(/\\text\{([^}]+)\}/g,'$1').replace(/\\mu/g,'µ').replace(/\\ge/g,'≥').replace(/\\le/g,'≤').replace(/\\pm/g,'±').replace(/\\--/g,'–'));const lines=text.split('\n');let out=[],inList=null,inTable=false,tableRows=[];const flushList=()=>{if(inList){out.push(`</${inList}>`);inList=null}};const flushTable=()=>{if(inTable&&tableRows.length>0){let html='<div class="md-table-wrap"><table>';const headerRow=tableRows[0]||[];html+='<thead><tr>'+headerRow.map(c=>`<th>${inlineMarkdown(c)}</th>`).join('')+'</tr></thead>';if(tableRows.length>1){html+='<tbody>';for(let i=1;i<tableRows.length;i++){html+='<tr>'+(tableRows[i]||[]).map(c=>`<td>${inlineMarkdown(c)}</td>`).join('')+'</tr>'}html+='</tbody>'}html+='</table></div>';out.push(html);inTable=false;tableRows=[]}};const inlineMarkdown=s=>{let res=esc(s);res=res.replace(/`([^`]+)`/g,'<code>$1</code>');res=res.replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>');res=res.replace(/__([^_]+)__/g,'<strong>$1</strong>');res=res.replace(/(^|[^\*])\*([^*]+)\*([^\*]|$)/g,'$1<em>$2</em>$3');res=res.replace(/(^|[^_])_([^_]+)_([^_]|$)/g,'$1<em>$2</em>$3');res=res.replace(/\[([^\]]+)\]\(([^)]+)\)/g,(_,label,href)=>{const safe=safeMarkdownHref(href);return safe?`<a href="${safe}" target="_blank" rel="noopener noreferrer">${label}</a>`:`<span class="md-unsafe-link">${label}</span>`});res=res.replace(/\[((?:TEST|DOC|COND|MED|EVENT|VISIT|PERSON|TEXT|ACTION|CORR)-?[^\]]*)\]/g,'<span class="md-ref">[$1]</span>');return res};for(let i=0;i<lines.length;i++){let line=lines[i],trimmed=line.trim();if(trimmed.startsWith('|')&&trimmed.endsWith('|')){flushList();if(/^\|[\s\-:|]+\|$/.test(trimmed))continue;const cells=trimmed.slice(1,-1).split('|').map(c=>c.trim());if(!inTable){inTable=true;tableRows=[]}tableRows.push(cells);continue}else flushTable();if(!trimmed){flushList();continue}if(/^(\-{3,}|\*{3,}|_{3,})$/.test(trimmed)){flushList();out.push('<hr class="md-hr">');continue}const headerMatch=trimmed.match(/^(#{1,6})\s+(.*)$/);if(headerMatch){flushList();const level=headerMatch[1].length,content=inlineMarkdown(headerMatch[2]);out.push(`<h${level} class="md-h md-h${level}">${content}</h${level}>`);continue}if(trimmed.startsWith('>')){flushList();out.push(`<blockquote class="md-quote">${inlineMarkdown(trimmed.replace(/^>\s*/,''))}</blockquote>`);continue}const ulMatch=line.match(/^(\s*)[\*\-]\s+(.*)$/);if(ulMatch){if(inList!=='ul'){flushList();out.push('<ul class="md-ul">');inList='ul'}out.push(`<li>${inlineMarkdown(ulMatch[2])}</li>`);continue}const olMatch=line.match(/^(\s*)\d+\.\s+(.*)$/);if(olMatch){if(inList!=='ol'){flushList();out.push('<ol class="md-ol">');inList='ol'}out.push(`<li>${inlineMarkdown(olMatch[2])}</li>`);continue}flushList();out.push(`<p class="md-p">${inlineMarkdown(line)}</p>`)}flushList();flushTable();return `<div class="md-content">${out.join('')}</div>`}catch(e){console.error('renderMarkdown error:',e);return `<pre style="white-space:pre-wrap;font:14px/1.6 ui-sans-serif,system-ui;margin:0">${esc(src)}</pre>`}}

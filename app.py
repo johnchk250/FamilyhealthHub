@@ -93,7 +93,7 @@ from services.mirror import (
     restore_from_mirror as service_restore_mirror,
     trigger_auto_sync,
 )
-from services.search import search as service_search
+from services.search import search as service_search, search_with_meta as service_search_with_meta
 from services import extraction_jobs as persisted_jobs
 
 HOST = "127.0.0.1"
@@ -1964,8 +1964,12 @@ class H(BaseHTTPRequestHandler):
                 self._guard(mutation=True)
             if path == "/api/person":
                 return self.add_person(parse_body(self))
+            if re.fullmatch(r"/api/person/\d+/delete", path):
+                return self.delete_person(int(path.split("/")[3]), parse_body(self))
             if path == "/api/relationship":
                 return self.add_relationship(parse_body(self))
+            if re.fullmatch(r"/api/relationship/\d+/delete", path):
+                return self.delete_relationship(int(path.split("/")[3]))
             if path == "/api/action":
                 return self.add_action(parse_body(self))
             if re.fullmatch(r"/api/action/\d+/resolve", path):
@@ -2424,15 +2428,42 @@ class H(BaseHTTPRequestHandler):
     def search(self, q):
         term = (q.get("q") or [""])[0].strip()
         if not term:
-            return self.send_json({"documents": [], "timeline": [], "medications": [], "text": [], "results": []})
-        results = service_search(
+            return self.send_json({"documents": [], "timeline": [], "medications": [], "text": [], "results": [], "total": 0, "facets": {}, "suggestions": [], "query": term})
+        # Parse extended params: limit/offset/domains/include_voided
+        def _int_param(name: str, default: int) -> int:
+            raw = (q.get(name) or [None])[0]
+            if raw is None or str(raw).strip() == "":
+                return default
+            try:
+                return int(str(raw).strip())
+            except (TypeError, ValueError):
+                return default
+        limit = _int_param("limit", 50)
+        offset = _int_param("offset", 0)
+        domains_raw = (q.get("domains") or q.get("domain") or [None])[0]
+        include_voided = str((q.get("include_voided") or [""])[0] or "").strip().lower() in {"1", "true", "yes"}
+        meta = service_search_with_meta(
             term,
             person_id=(q.get("person_id") or [None])[0],
             date_from=(q.get("date_from") or [None])[0],
             date_to=(q.get("date_to") or [None])[0],
+            limit=limit,
+            offset=offset,
+            domains=domains_raw,
+            include_voided=include_voided,
             path=DB_PATH,
         )
-        legacy = {"documents": [], "timeline": [], "medications": [], "text": [], "results": results}
+        results = meta.get("results") or []
+        legacy = {
+            "documents": [], "timeline": [], "medications": [], "text": [],
+            "results": results,
+            "total": meta.get("total", len(results)),
+            "facets": meta.get("facets", {}),
+            "suggestions": meta.get("suggestions", []),
+            "query": term,
+            "offset": offset,
+            "limit": limit,
+        }
         for item in results:
             target = {"document": "documents", "timeline": "timeline", "medication": "medications", "document_text": "text"}.get(item.get("type"))
             if target == "documents":
@@ -2474,6 +2505,60 @@ class H(BaseHTTPRequestHandler):
             c.commit()
         self.send_json({"ok": True, "id": cur.lastrowid})
 
+    def delete_person(self, pid: int, x: dict | None = None):
+        with db_context() as c:
+            p = one(c.execute("SELECT * FROM persons WHERE id=?", (pid,)))
+            if not p:
+                return self.notfound()
+
+            # Nullify primary_person_id in documents
+            c.execute("UPDATE documents SET primary_person_id=NULL WHERE primary_person_id=?", (pid,))
+
+            # Nullify person_id and original_person_id in extraction proposals
+            c.execute("UPDATE extraction_proposals SET person_id=NULL WHERE person_id=?", (pid,))
+            c.execute("UPDATE extraction_proposals SET original_person_id=NULL WHERE original_person_id=?", (pid,))
+
+            # Nullify person_id in record_revisions
+            c.execute("UPDATE record_revisions SET person_id=NULL WHERE person_id=?", (pid,))
+
+            # Delete actions assigned to this person (cascading action_events and action_sources)
+            c.execute("DELETE FROM actions WHERE person_id=?", (pid,))
+
+            # Delete canonical facts and clean up record_states
+            for tbl, etype in [
+                ("conditions", "condition"),
+                ("medications", "medication"),
+                ("tests", "test"),
+                ("visits", "visit"),
+                ("timeline", "timeline"),
+            ]:
+                eids = [r[0] for r in c.execute(f"SELECT id FROM {tbl} WHERE person_id=?", (pid,)).fetchall()]
+                if eids:
+                    placeholders = ",".join("?" * len(eids))
+                    c.execute(f"DELETE FROM record_states WHERE entity_type=? AND entity_id IN ({placeholders})", [etype, *eids])
+                c.execute(f"DELETE FROM {tbl} WHERE person_id=?", (pid,))
+
+            # Delete episodes for this person
+            c.execute("DELETE FROM episodes WHERE person_id=?", (pid,))
+
+            # Delete cross-record relations for this person
+            c.execute("DELETE FROM record_relations WHERE person_id=?", (pid,))
+
+            # Delete clinical corrections for this person
+            c.execute("DELETE FROM clinical_corrections WHERE person_id=?", (pid,))
+
+            # Delete document_people associations
+            c.execute("DELETE FROM document_people WHERE person_id=?", (pid,))
+
+            # Delete family relationships
+            c.execute("DELETE FROM family_relationships WHERE person_a_id=? OR person_b_id=?", (pid, pid))
+
+            # Delete person row
+            c.execute("DELETE FROM persons WHERE id=?", (pid,))
+            c.commit()
+
+        self.send_json({"ok": True, "deleted": True, "id": pid, "name": p["name"]})
+
     def add_relationship(self, x):
         a, b = int(x.get("person_a_id")), int(x.get("person_b_id"))
         if a == b:
@@ -2485,6 +2570,15 @@ class H(BaseHTTPRequestHandler):
             ))
             c.commit()
         self.send_json({"ok": True, "id": cur.lastrowid})
+
+    def delete_relationship(self, rid: int):
+        with db_context() as c:
+            rel = one(c.execute("SELECT * FROM family_relationships WHERE id=?", (rid,)))
+            if not rel:
+                return self.notfound()
+            c.execute("DELETE FROM family_relationships WHERE id=?", (rid,))
+            c.commit()
+        self.send_json({"ok": True, "deleted": True, "id": rid})
 
     def add_action(self, x):
         title = (x.get("title") or "").strip()

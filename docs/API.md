@@ -70,7 +70,9 @@ Successful JSON responses generally use HTTP `200`. Validation/JSON errors use `
 | Method | Path | Expected JSON fields |
 |---|---|---|
 | POST | `/api/person` | `name`, `relation`, optional demographic/overview fields |
+| POST | `/api/person/<id>/delete` | Deletes a person and their clinical records while preserving vault documents |
 | POST | `/api/relationship` | `person_a_id`, `person_b_id`, `relationship_type`, optional `biological`, `notes` |
+| POST | `/api/relationship/<id>/delete` | Deletes a saved family relationship |
 | POST | `/api/action` | `person_id`, `title`, optional due/status/priority/type/reason/notes fields |
 | POST | `/api/action/<id>/edit` | Editable action fields and optional reason |
 | POST | `/api/action/<id>/resolve` | `outcome`, optional outcome date, reason, evidence, due date, replacement action, optional `linked_test_id` (set/clear the linked result while recording the outcome) |
