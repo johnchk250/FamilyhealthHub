@@ -10,7 +10,7 @@ The repository contains user-facing Windows wrappers, release scripts, and maint
 | `IMPORT_FROM_V1.cmd` / `Import-From-v1.ps1` | Import a v1 folder containing `data/health.db` and `medical_files/` | Copies legacy data into the configured v2 vault and creates a safety copy |
 | `SETUP_AI_COMPACT.cmd` / `Setup-AI-Compact.ps1` | Locate/install llama.cpp, prefetch compact models, enable local AI | Downloads runtime/model artifacts and updates AI settings in the installed vault |
 | `BUILD_RELEASE.bat` | Unified release builder menu: build Windows standalone release (.exe), Android APK release (.apk), or both | Creates `.buildvenv`, `build/`, `dist/`, and release outputs |
-| `Build-Windows-Release.ps1` / `Build-Windows-EXE.ps1` | Build a PyInstaller standalone Windows bundle | Creates `.buildvenv`, `build/`, and `dist/FamilyHealthHub/` artifacts |
+| `Build-Windows-Release.ps1` | Build a PyInstaller standalone Windows bundle | Creates `.buildvenv`, `build/`, and `dist/FamilyHealthHub/` artifacts |
 | `Build-APK-Release.ps1` | Build/package Android release APK with SDK and JDK environment auto-detection | Configures build environment and builds release APK |
 
 The `.cmd` and `.bat` files are thin wrappers that change to the repository directory and invoke the corresponding PowerShell scripts.
@@ -47,7 +47,7 @@ Imports externally prepared backfill records into a target database with discrep
 
 ## 3. Existing backfill notes
 
-`BACKFILL_WEB_AI_README.md` and `BACKFILL_WEB_AI_PROMPT.txt` describe the external/web-assisted backfill package. These files are workflow-specific and do not change the normal local extraction path.
+`tools/BACKFILL_WEB_AI_README.md` and `tools/BACKFILL_WEB_AI_PROMPT.txt` describe the external/web-assisted backfill package. These files are workflow-specific and do not change the normal local extraction path.
 
 ## 4. Safe invocation pattern
 

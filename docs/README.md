@@ -7,7 +7,7 @@ This directory is the maintainer-facing documentation set for Family Health Hub.
 | Document | Audience | Purpose |
 |---|---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Maintainers, reviewers | Runtime topology, module boundaries, data flow, concurrency, and extension points |
-| [../AI_CLINICAL_STATE_V5.md](../AI_CLINICAL_STATE_V5.md) | Maintainers, release reviewers | Schema-v5 clinical-state engine, semantic AI mutations, migration, reconciliation, and preservation rules |
+| [AI_CHANGE_WORKFLOW.md](AI_CHANGE_WORKFLOW.md) | Maintainers, release reviewers | Clinical-state engine, semantic AI mutations, migration, reconciliation, and preservation rules |
 | [FUNCTIONAL_SPEC.md](FUNCTIONAL_SPEC.md) | Product owners, maintainers, testers | User concepts, workflows, state machines, provenance, and behavioral rules |
 | [DATA_MODEL.md](DATA_MODEL.md) | Backend maintainers, data curators | SQLite tables, relationships, FTS, migrations, and data-integrity rules |
 | [API.md](API.md) | Frontend/backend maintainers | Loopback HTTP endpoints, payload conventions, jobs, and error behavior |
@@ -24,7 +24,7 @@ When documentation and implementation disagree, treat the following as the order
 1. Safety-critical persistence and migration behavior in the source and tests.
 2. The current API and UI behavior in `app.py` and `static/app.js`.
 3. This documentation set.
-4. Older preview/setup notes such as `README_SETUP.md`, `PATCH_UPGRADE.md`, and `ENHANCEMENT_IMPLEMENTATION.md`.
+4. User setup notes such as `README_SETUP.md`.
 
 Disagreements should be corrected in the same change that changes behavior. Do not silently update a user-facing promise without adding or updating a regression test where practical.
 

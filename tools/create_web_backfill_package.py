@@ -59,8 +59,9 @@ def main() -> None:
         writer.writeheader()
         writer.writerows(manifest)
 
-    shutil.copy2(PROJECT / "BACKFILL_WEB_AI_PROMPT.txt", STAGE)
-    shutil.copy2(PROJECT / "BACKFILL_WEB_AI_README.md", STAGE)
+    tools_dir = Path(__file__).resolve().parent
+    shutil.copy2(tools_dir / "BACKFILL_WEB_AI_PROMPT.txt", STAGE)
+    shutil.copy2(tools_dir / "BACKFILL_WEB_AI_README.md", STAGE)
 
     if OUTPUT.exists():
         OUTPUT.unlink()

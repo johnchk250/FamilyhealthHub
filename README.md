@@ -11,8 +11,7 @@ This repository contains **2.3.2 (schema v7)**. It is an information-management 
 - System design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - User-visible behavior: [docs/FUNCTIONAL_SPEC.md](docs/FUNCTIONAL_SPEC.md)
 - Database and provenance model: [docs/DATA_MODEL.md](docs/DATA_MODEL.md)
-- Action/attention workflow foundation: [ACTION_WORKFLOW_V4.md](ACTION_WORKFLOW_V4.md)
-- Unified clinical-state / AI mutation upgrade: [AI_CLINICAL_STATE_V5.md](AI_CLINICAL_STATE_V5.md)
+- Conversational AI change workflow: [docs/AI_CHANGE_WORKFLOW.md](docs/AI_CHANGE_WORKFLOW.md)
 - HTTP/API contract: [docs/API.md](docs/API.md)
 - Installation, upgrades, backups, and troubleshooting: [docs/OPERATIONS.md](docs/OPERATIONS.md)
 - Development and verification: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)
@@ -49,7 +48,7 @@ Key changes:
 
 ## 2.3.0 clinical-state upgrade
 
-Schema v5 unifies document extraction, proposal acceptance, manual correction, gated AI changes, lifecycle transitions, and pending-item reconciliation behind one domain-safe clinical-state layer. AI plans describe semantic changes rather than raw SQL/table edits; reclassification, merge, and removal preserve the historical row and provenance. See [AI_CLINICAL_STATE_V5.md](AI_CLINICAL_STATE_V5.md) and [PATCH_UPGRADE.md](PATCH_UPGRADE.md) before upgrading an existing vault.
+Schema v5 unifies document extraction, proposal acceptance, manual correction, gated AI changes, lifecycle transitions, and pending-item reconciliation behind one domain-safe clinical-state layer. AI plans describe semantic changes rather than raw SQL/table edits; reclassification, merge, and removal preserve the historical row and provenance. See [docs/AI_CHANGE_WORKFLOW.md](docs/AI_CHANGE_WORKFLOW.md) and [docs/OPERATIONS.md](docs/OPERATIONS.md) before upgrading an existing vault.
 
 ## Run from source
 
@@ -141,4 +140,4 @@ The test suite uses temporary databases for its fixtures. Do not run maintenance
 
 ## Medication course updates
 
-The Medications view includes a course-oriented outcome flow so several medicines from the same treatment course can be completed, discontinued, or placed on hold together. Normal completion needs one date and no per-medication reason. See `MEDICATION_COURSE_WORKFLOW.md`.
+The Medications view includes a course-oriented outcome flow so several medicines from the same treatment course can be completed, discontinued, or placed on hold together. Normal completion needs one date and no per-medication reason. Detailed behavioral rules are in [docs/FUNCTIONAL_SPEC.md](docs/FUNCTIONAL_SPEC.md).

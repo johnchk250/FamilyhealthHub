@@ -172,7 +172,14 @@ After upgrading:
 - confirm the schema version is `7` in system status;
 - keep the pre-upgrade database until validation is complete.
 
-Detailed rollback guidance is also in [`PATCH_UPGRADE.md`](../PATCH_UPGRADE.md).
+### Rollback
+
+If a migration fails or you need to return to the previous database state:
+
+1. Close Family Health Hub.
+2. Restore the previous application source/binary if applicable.
+3. In `%LOCALAPPDATA%\FamilyHealthHub`, copy the automatically created `backups\pre_schema_v7_<timestamp>_health.db` over `health.db`.
+4. Keep the newer DB copy separately until you have confirmed the rollback.
 
 ### v1 import
 
