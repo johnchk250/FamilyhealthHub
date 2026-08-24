@@ -33,7 +33,6 @@ This repository contains **2.3.2 (schema v7)**. It is an information-management 
 
 Schema v7 adds durable extraction-job snapshots and hardens the loopback application boundary. The launcher supplies a random per-process capability through the URL fragment, exchanges it for an `HttpOnly`, `SameSite=Strict` session, and requires that session for health-data APIs and file downloads. Request and backup-archive resource limits, shared resolved-path containment, safe HTTP errors, provider-secret redaction tests, typed cross-domain search, and a strict frontend script CSP are covered by regression tests. Interrupted extraction jobs remain inspectable after restart and are marked `interrupted`; AI work is never replayed automatically.
 
-
 ## 2.3.1 correction-orchestration upgrade (schema v6)
 
 Schema v6 is an additive compatibility upgrade over the v5 clinical-state engine. It fixes a structural failure where a clear user correction could still produce “please identify the specific record” when the earlier AI statement was only a derived interpretation and no canonical row existed.
@@ -88,18 +87,31 @@ For a normal user installation, run `INSTALL.cmd`. The installer creates a priva
 
 Optional local AI setup is performed by `SETUP_AI_COMPACT.cmd`. The AI runtime is not required for ordinary document storage, manual record entry, backups, or browsing existing records.
 
+## Build standalone releases
+
+To package standalone release binaries (Windows `.exe` or Android `.apk`), run:
+
+```powershell
+.\BUILD_RELEASE.bat
+```
+
+Select option `[1]` to produce a standalone Windows release under `dist/FamilyHealthHub/FamilyHealthHub.exe`, option `[2]` for Android release APK packaging, or `[3]` to build both.
+
 ## Repository map
 
 ```text
+BUILD_RELEASE.bat          Interactive Windows (.exe) and Android (.apk) release builder
 desktop.py                 Windows/pywebview entry point
+native_drag.py             Windows OLE native drag-and-drop integration
+hub_inbox.py               Hub companion intake handoff manifest manager
 app.py                     Loopback HTTP server, API handlers, orchestration
 storage.py                 Application/data paths and vault directories
 init_db.py                 SQLite schema, migrations, FTS setup, seeded providers
-core/db.py                 Shared SQLite connection helper
+core/                      Shared database, version, error, and security helpers
 lifecycle.py               Canonical state machines and transitions
 document_pipeline.py       Text acquisition, AI extraction, reliability, persistence
 ai_runtime.py              OpenAI-compatible calls and managed llama.cpp processes
-services/                  Domain, backup, mirror, and safety helpers
+services/                  Domain, backup, mirror, search, and safety helpers
 pipeline/                  Incremental pipeline helper boundaries
 static/                    HTML, vanilla JavaScript SPA, and CSS
 tests/                     unittest coverage and temporary-vault API tests

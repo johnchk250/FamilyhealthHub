@@ -204,11 +204,13 @@ Inspect and verify the archive first. Confirm it contains `health.db` and a vali
 
 Stop overlapping extraction, restore, mirror, and maintenance operations. Ensure only one application instance is writing the vault. Retry after the active operation finishes.
 
-## 11. Packaging a Windows executable
+## 11. Packaging standalone releases (Windows EXE / Android APK)
 
-`BUILD_EXE.cmd` creates a PyInstaller build using `Build-Windows-EXE.ps1`. The output is `dist\FamilyHealthHub\FamilyHealthHub.exe`.
+`BUILD_RELEASE.bat` provides a release packaging menu for Windows and Android:
+- **Windows Release (`.exe`)**: invokes `Build-Windows-Release.ps1` to produce a PyInstaller build under `dist\FamilyHealthHub\FamilyHealthHub.exe`.
+- **Android Release (`.apk`)**: invokes `Build-APK-Release.ps1` to auto-discover Android SDK and Java JDK/JBR environments and package the release APK.
 
-The executable still expects user data outside the bundle. Build output is not the recommended day-to-day installation path; use `INSTALL.cmd` for normal users.
+The executable/app still expects user data outside the bundle. Build output is not the recommended day-to-day installation path for desktop users; use `INSTALL.cmd` for normal installations.
 
 ## 12. Operational safety rules
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 import threading
 import time
 import webbrowser
@@ -108,11 +109,69 @@ class WindowStateTracker:
         save_window_state({**self.normal, "maximized": bool(self.state.get("maximized"))})
 
 
+class DesktopBridge:
+    def drag_file(self, path):
+        import native_drag
+
+        hwnd = None
+        try:
+            import webview as _wv
+
+            if _wv.windows:
+                hwnd = int(_wv.windows[0].native.Handle)
+        except Exception:
+            hwnd = None
+
+        # DoDragDrop must run on the UI thread that owns the input queue,
+        # otherwise GetKeyState sees the wrong button state and the drag
+        # drops immediately when the cursor leaves the chip.
+        try:
+            import webview as _wv2
+
+            win = _wv2.windows[0] if _wv2.windows else None
+            if win and hasattr(win.native, "Invoke"):
+                native = win.native
+                if native.InvokeRequired:
+                    from System import Action
+
+                    result: dict = {}
+                    error: dict = {}
+
+                    def _do():
+                        try:
+                            result["r"] = native_drag.ole_drag_file(path, hwnd)
+                        except BaseException as e:
+                            error["e"] = e
+
+                    native.Invoke(Action(_do))
+                    if "e" in error:
+                        raise error["e"]
+                    return result.get("r", {"ok": True})
+        except BaseException:
+            pass
+        return native_drag.ole_drag_file(path, hwnd)
+
+    def reveal_in_explorer(self, path):
+        import subprocess
+
+        p = str(path or "").strip()
+        if not p:
+            raise ValueError("No file to reveal")
+        subprocess.Popen(["explorer", "/select,", p])
+        return {"ok": True}
+
+
 def main() -> int:
+    boot_view = ""
+    if len(sys.argv) >= 3 and sys.argv[1] == "--view":
+        candidate = sys.argv[2].strip()
+        if candidate and all(ch.isalnum() or ch in ":-_" for ch in candidate):
+            boot_view = candidate
     init_db.initialize()
     httpd = create_server(0)
     port = httpd.server_address[1]
-    url = f"http://127.0.0.1:{port}/#{httpd.api_token}"
+    fragment = httpd.api_token + ("|" + boot_view if boot_view else "")
+    url = f"http://127.0.0.1:{port}/#{fragment}"
     thread = threading.Thread(target=httpd.serve_forever, name="FamilyHealthHubServer", daemon=True)
     thread.start()
     try:
@@ -145,6 +204,7 @@ def main() -> int:
         maximized=geometry["maximized"],
         confirm_close=False,
         background_color="#0b1217",
+        js_api=DesktopBridge(),
     )
     window.events.moved += tracker.moved
     window.events.resized += tracker.resized

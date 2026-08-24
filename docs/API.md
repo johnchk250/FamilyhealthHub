@@ -58,6 +58,7 @@ Successful JSON responses generally use HTTP `200`. Validation/JSON errors use `
 | GET | `/api/vault/summary` | Table counts and medical-file/storage statistics |
 | GET | `/api/mirror/status` | Mirror configuration, health, last sync, and revisions |
 | GET | `/api/backup/download?file=<name>` | Download a local ZIP backup |
+| GET | `/api/hub/inbox` | Hub handoff manifest: staged documents (with matched `person_id` and `exists`), `generated` timestamp, and the shared `ignored` list |
 
 `/api/dashboard` returns `people[].dashboard_summary` from current structured conditions and active clinical corrections. `people[].overview` is the legacy profile narrative and is retained for fallback/backward compatibility; clients displaying current health state should use `dashboard_summary`.
 
@@ -85,7 +86,7 @@ Successful JSON responses generally use HTTP `200`. Validation/JSON errors use `
 
 ### Documents and text
 
-`/api/upload` is `multipart/form-data` rather than JSON. It requires an original `file` and `person_id`; the UI also sends `date`, `title`, `doc_type`, notes, and optional companion fields.
+`/api/upload` is `multipart/form-data` rather than JSON. It requires an original `file` and `person_id`; the UI also sends `date`, `title`, `doc_type`, notes, optional companion fields, and an optional `hub_path`. When `hub_path` refers to an item in the current Hub handoff manifest (the form-first "Prepare import" flow), the item is removed from the manifest after a successful store.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -160,6 +161,21 @@ AI change-plan operations may be `create`, `update`, `resolve`, `reclassify`, `m
 | POST | `/api/mirror/sync` | Optional `force` |
 | POST | `/api/mirror/inspect` | Optional `revision_file` |
 | POST | `/api/mirror/restore` | Optional `revision_file` |
+| POST | `/api/hub/inbox/ignore` | `rel` — hide a staged document from the ready list (reversible) |
+| POST | `/api/hub/inbox/restore` | `rel` — return a dismissed document to the ready list |
+| GET | `/api/hub/file?path=` | Stream a staged Hub document inline (PDF/image preview in a browser tab). `path` must be present in the current manifest; rejected otherwise. Also accepts the capability `token` as a query parameter so the system browser can open it |
+| POST | `/api/preview/start` | Multipart `file` — stage a temporary preview copy (auto-purged after one hour); returns `{id, url}`. The URL is opened in the system browser with `?token=` for side-by-side reading while an external AI transcribes |
+| GET | `/api/preview/<id>` | Stream a staged preview inline; accepts the capability `token` as a query parameter |
+| POST | `/api/hub/import` | `path`, `person_id`, optional `date`, `title`, `doc_type`, `notes`. `path` must be present in the current Hub handoff manifest; stores the original through the same pipeline as `/api/upload`, then removes the item from the manifest |
+
+### Hub handoff manifest
+
+The Hub companion tool writes `hub_inbox.json` into the data home
+(`DATA_HOME/hub_inbox.json`) with `items[]` (`rel`, `person`, `path`,
+`sha256`, `size_mb`) and a shared `ignored[]` list. Import copies the
+original into the vault (originals stay in the watch folder); the manifest
+item is removed on success. The ignore list is shared with the Hub tool, so
+dismissing a document in either app hides it in both.
 
 ## 5. Background job protocol
 

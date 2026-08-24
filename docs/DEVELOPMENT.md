@@ -36,6 +36,8 @@ The current source imports `app.py` with initialization side effects. Set `FHH_D
 | Area | Change location |
 |---|---|
 | Startup/window behavior | `desktop.py` |
+| Native OLE drag-and-drop | `native_drag.py` |
+| Hub companion handoff & manifest | `hub_inbox.py` |
 | HTTP route and current application orchestration | `app.py` |
 | Paths and vault locations | `storage.py` |
 | DB connection behavior | `core/db.py` |
@@ -51,7 +53,7 @@ The current source imports `app.py` with initialization side effects. Set `FHH_D
 | Tests and temporary schemas | `tests/` |
 | Data curation and smoke tools | `tools/` |
 
-## 5. Local run commands
+## 5. Local run and build commands
 
 ```powershell
 # Desktop shell
@@ -59,6 +61,9 @@ python desktop.py
 
 # Browser/server mode
 python app.py --no-browser
+
+# Release builds (Windows standalone .exe / Android .apk)
+.\BUILD_RELEASE.bat
 
 # Unit and API tests
 $env:FHH_DATA_HOME = Join-Path $env:TEMP ("FamilyHealthHub-test-" + $PID)

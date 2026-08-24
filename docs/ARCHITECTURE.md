@@ -48,9 +48,13 @@ The legacy `app.run()` function can start the server on the configured `HEALTHHU
 
 ## 4. Component responsibilities
 
-### `desktop.py`
+### `desktop.py` and `native_drag.py`
 
-Owns the Windows desktop experience: pywebview creation, window geometry persistence, fallback browser launch, and application shutdown.
+Owns the Windows desktop experience: pywebview creation, window geometry persistence, fallback browser launch, Windows OLE native file drag-out bridge (`native_drag.py`), and clean application shutdown.
+
+### `hub_inbox.py`
+
+Coordinates Hub companion intake handoffs (`hub_inbox.json` manifest) between external folder watchers and the vault inbox, including matching persons, ignore list synchronization, and automated staging.
 
 ### `app.py`
 

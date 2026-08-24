@@ -1224,3 +1224,30 @@ button.task-source-btn, button.quick-chip, .provider-footer button, .mirror-rev-
   min-width:0;
   max-width:100%;
 }
+
+/* Hub handoff inbox tabs */
+.inbox-tabs{display:flex;gap:8px;margin:4px 0 18px}
+.inbox-tab{border:1px solid var(--line,#d8dee4);background:transparent;color:inherit;border-radius:999px;padding:8px 18px;font:inherit;cursor:pointer}
+.inbox-tab.active{background:var(--accent,#0f6b5f);border-color:var(--accent,#0f6b5f);color:#fff}
+.inbox-tab em{font-style:normal;opacity:.75;margin-left:4px}
+.hub-inbox-row{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;padding:14px 6px;border-bottom:1px solid var(--line,#e4e9ee)}
+.hub-inbox-row:last-child{border-bottom:0}
+.hub-inbox-info{min-width:0}
+.hub-inbox-form{flex-shrink:0}
+.hub-inbox-form .form-grid{display:flex;gap:10px;margin-bottom:8px}
+.hub-inbox-form .form-grid label{display:flex;flex-direction:column;font-size:.82rem}
+.hub-inbox-form select,.hub-inbox-form input{min-width:150px}
+.hub-inbox-actions{display:flex;gap:8px}
+.drop-zone{display:block;border:2px dashed var(--line,#c9d6d0);border-radius:12px;padding:18px 16px;cursor:pointer;transition:border-color .15s,background .15s}
+.drop-zone:hover,.drop-zone.drag-over{border-color:var(--accent,#0f6b5f)}
+.drop-zone.drag-over{background:rgba(15,107,95,.06)}
+.hub-file-open-row{display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap}
+.hub-file-open-row .small{max-width:430px}
+.drag-chip-wrap{display:flex;align-items:center;gap:10px;margin-top:12px}
+.drag-chip{display:inline-block;padding:9px 16px;border:1.5px dashed var(--accent,#0f6b5f);border-radius:10px;background:rgba(15,107,95,.07);color:var(--accent,#0f6b5f);font-weight:600;cursor:grab;user-select:none}
+.drag-chip:active{cursor:grabbing}
+.hub-inbox-head{display:flex;align-items:center;gap:14px}
+.hub-ignored-row{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:8px 6px;border-bottom:1px solid var(--line,#e4e9ee)}
+.hub-ignored-row:last-child{border-bottom:0}
+
+.hidden{display:none!important}

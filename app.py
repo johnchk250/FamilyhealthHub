@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import sys
 import threading
+import time
 import traceback
 import urllib.parse
 import webbrowser
@@ -37,6 +38,7 @@ from ai_runtime import (
     openai_chat_result,
     test_openai_server,
 )
+import hub_inbox
 from document_pipeline import (
     ExtractionCancelled,
     analyze_document,
@@ -45,7 +47,7 @@ from document_pipeline import (
     vision_transcribe,
 )
 import storage
-from storage import AI_LOGS, BACKUPS, DATA_HOME, DB_PATH, EXPORTS, MEDICAL, STATIC, ensure_dirs
+from storage import AI_LOGS, BACKUPS, DATA_HOME, DB_PATH, EXPORTS, MEDICAL, STATIC, TEMP, ensure_dirs
 from core.db import connect as db_connect
 from core.http_errors import BadRequest, HttpError, LengthRequired, PayloadTooLarge, Unauthorized
 from core.security import contained_path, cookie_value, new_capability, request_id, request_limits, valid_capability
@@ -1787,6 +1789,8 @@ class H(BaseHTTPRequestHandler):
 
     def _authorized(self) -> bool:
         supplied = self.headers.get("X-FHH-Token") or cookie_value(self.headers.get("Cookie"))
+        if not supplied and self.path.startswith(("/api/preview/", "/api/hub/file?")):
+            supplied = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("token", [""])[0]
         return valid_capability(self.server.api_token, supplied)
 
     def _check_origin(self) -> None:
@@ -1857,6 +1861,12 @@ class H(BaseHTTPRequestHandler):
                 return self.serve_static(path[len("/static/") :])
             if path == "/api/system/status":
                 return self.system_status()
+            if path == "/api/auth/capability":
+                return self.send_json({"ok": True, "token": self.server.api_token})
+            if path == "/api/hub/inbox":
+                return self.hub_inbox_list()
+            if path == "/api/hub/file":
+                return self.hub_file(q)
             if path == "/api/dashboard":
                 return self.dashboard()
             if path == "/api/persons":
@@ -1934,6 +1944,8 @@ class H(BaseHTTPRequestHandler):
                 return self.download_backup(q)
             if path.startswith("/file/"):
                 return self.file(int(path.rsplit("/", 1)[-1]))
+            if re.fullmatch(r"/api/preview/[0-9a-f]{12}", path):
+                return self.preview_file(path.rsplit("/", 1)[-1])
             if path.startswith("/api/artifact/"):
                 return self.artifact(int(path.rsplit("/", 1)[-1]))
         except HttpError as e:
@@ -1992,6 +2004,14 @@ class H(BaseHTTPRequestHandler):
                 return self.test_status(int(path.split("/")[3]), parse_body(self))
             if path == "/api/upload":
                 return self.upload()
+            if path == "/api/preview/start":
+                return self.preview_start()
+            if path == "/api/hub/inbox/ignore":
+                return self.hub_inbox_ignore(parse_body(self))
+            if path == "/api/hub/inbox/restore":
+                return self.hub_inbox_restore(parse_body(self))
+            if path == "/api/hub/import":
+                return self.hub_import(parse_body(self))
             if re.fullmatch(r"/api/document/\d+/people", path):
                 return self.set_document_people(int(path.split("/")[3]), parse_body(self))
             if re.fullmatch(r"/api/document/\d+/(text|companion)", path):
@@ -2180,7 +2200,8 @@ class H(BaseHTTPRequestHandler):
                     and 200 <= self._response_status < 400 and any(path.startswith(prefix) for prefix in (
                 "/api/person", "/api/relationship", "/api/action", "/api/event",
                 "/api/medication", "/api/upload", "/api/document", "/api/canonical",
-                "/api/proposal", "/api/artifact", "/api/ai/provider", "/api/ai/api-key", "/api/ai/change-plan", "/api/text-source"
+                "/api/proposal", "/api/artifact", "/api/ai/provider", "/api/ai/api-key", "/api/ai/change-plan", "/api/text-source",
+                "/api/hub"
             ))):
                 try:
                     trigger_auto_sync()
@@ -2775,6 +2796,22 @@ class H(BaseHTTPRequestHandler):
         fields, files = multipart(self)
         if "file" not in files:
             raise ValueError("Original document is required")
+        if not (fields.get("companion_text") or "").strip() and files.get("companion_file"):
+            fields["companion_text"] = files["companion_file"]["content"].decode("utf-8", errors="replace")
+        f = files["file"]
+        result = self._store_document(
+            fields,
+            original_name=f["filename"],
+            content=f["content"],
+            content_type=f.get("content_type"),
+        )
+        hub_path = (fields.get("hub_path") or "").strip()
+        if hub_path and hub_inbox.find_item(hub_path):
+            hub_inbox.remove_item(hub_path)
+            result["removed_from_hub_inbox"] = True
+        self.send_json(result)
+
+    def _store_document(self, fields, original_name, content, content_type=None):
         pid = int(fields.get("person_id") or 0)
         title = (fields.get("title") or "").strip()
         role = fields.get("role") or "patient"
@@ -2782,15 +2819,14 @@ class H(BaseHTTPRequestHandler):
             p = one(c.execute("SELECT * FROM persons WHERE id=?", (pid,)))
             if not p:
                 raise ValueError("Invalid person")
-        f = files["file"]
-        original = Path(f["filename"]).name
+        original = Path(original_name).name
         date, dest = _build_upload_destination(MEDICAL, p["name"], fields.get("date"), title, original)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(f["content"])
+        dest.write_bytes(content)
         rel = dest.relative_to(MEDICAL.resolve()).as_posix()
         title_final = title or dest.stem
-        sha = hashlib.sha256(f["content"]).hexdigest()
-        mime = f.get("content_type") or mimetypes.guess_type(original)[0]
+        sha = hashlib.sha256(content).hexdigest()
+        mime = content_type or mimetypes.guess_type(original)[0]
         with db_context() as c:
             dup = one(c.execute("SELECT id,title FROM documents WHERE sha256=?", (sha,)))
             cur = c.execute("""INSERT INTO documents(primary_person_id,date,title,doc_type,rel_path,mime_type,sha256,notes,processing_status,verification)
@@ -2798,8 +2834,6 @@ class H(BaseHTTPRequestHandler):
             did = cur.lastrowid
             c.execute("INSERT INTO document_people(document_id,person_id,role) VALUES(?,?,?)", (did, pid, role))
             companion = (fields.get("companion_text") or "").strip()
-            if not companion and files.get("companion_file"):
-                companion = files["companion_file"]["content"].decode("utf-8", errors="replace").strip()
             if companion:
                 kind = fields.get("companion_kind") or "literal_transcription"
                 origin = fields.get("companion_origin") or "manual"
@@ -2809,7 +2843,129 @@ class H(BaseHTTPRequestHandler):
                 c.execute("UPDATE documents SET processing_status='text_ready' WHERE id=?", (did,))
             reconcile_actions_with_document(c, int(did), actor="system_document_upload")
             c.commit()
-        self.send_json({"ok": True, "document_id": did, "duplicate_of": dup, "path": rel})
+        return {"ok": True, "document_id": did, "duplicate_of": dup, "path": rel}
+
+    def hub_inbox_list(self):
+        manifest = hub_inbox.load_manifest()
+        hidden = set(manifest["ignored"])
+        with db_context() as c:
+            persons = rows(c.execute("SELECT id,name,is_patient FROM persons ORDER BY is_patient DESC,id"))
+        by_name = {}
+        for p in persons:
+            by_name.setdefault(p["name"].strip().lower(), int(p["id"]))
+        items = []
+        for it in manifest["items"]:
+            if it["rel"] in hidden:
+                continue
+            row = dict(it)
+            row["person_id"] = by_name.get(it["person"].strip().lower())
+            row["exists"] = Path(it["path"]).exists()
+            items.append(row)
+        items.sort(key=lambda r: (r["person"], r["rel"]))
+        self.send_json({
+            "generated": manifest["generated"],
+            "items": items,
+            "ignored": manifest["ignored"],
+        })
+
+    def hub_file(self, q):
+        source = (q.get("path") or [""])[0]
+        item = hub_inbox.find_item(source)
+        if not item:
+            raise ValueError("Path is not in the Hub handoff manifest")
+        p = Path(item["path"])
+        if not p.exists():
+            return self.notfound()
+        data = p.read_bytes()
+        ctype = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Disposition", f'inline; filename="{p.name.replace(chr(34), "")}"')
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _preview_dir(self) -> Path:
+        d = TEMP / "preview"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _purge_previews(self) -> None:
+        cutoff = time.time() - 3600
+        try:
+            for f in self._preview_dir().iterdir():
+                try:
+                    if f.is_file() and f.stat().st_mtime < cutoff:
+                        f.unlink()
+                except OSError:
+                    continue
+        except OSError:
+            pass
+
+    def preview_start(self):
+        fields, files = multipart(self)
+        if "file" not in files:
+            raise ValueError("File is required")
+        self._purge_previews()
+        f = files["file"]
+        ext = Path(f["filename"] or "document").suffix[:16]
+        pid = os.urandom(6).hex()
+        target = self._preview_dir() / (pid + ext)
+        target.write_bytes(f["content"])
+        self.send_json({"ok": True, "id": pid, "url": f"/api/preview/{pid}", "path": str(target)})
+
+    def preview_file(self, pid):
+        matches = sorted(self._preview_dir().glob(pid + ".*"))
+        if not matches:
+            return self.notfound()
+        p = matches[0]
+        data = p.read_bytes()
+        ctype = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Disposition", f'inline; filename="{p.name.replace(chr(34), "")}"')
+        self.end_headers()
+        self.wfile.write(data)
+
+    def hub_inbox_ignore(self, x):
+        rel = hub_inbox.normalize_rel(x.get("rel"))
+        if not rel:
+            raise ValueError("rel is required")
+        ignored = hub_inbox.ignore_rel(rel)
+        self.send_json({"ok": True, "ignored": ignored})
+
+    def hub_inbox_restore(self, x):
+        rel = hub_inbox.normalize_rel(x.get("rel"))
+        if not rel:
+            raise ValueError("rel is required")
+        ignored = hub_inbox.restore_rel(rel)
+        self.send_json({"ok": True, "ignored": ignored})
+
+    def hub_import(self, x):
+        source = str(x.get("path") or "")
+        if not source:
+            raise ValueError("path is required")
+        item = hub_inbox.find_item(source)
+        if not item:
+            raise ValueError("Path is not in the Hub handoff manifest")
+        if not Path(item["path"]).exists():
+            raise ValueError("Staged file no longer exists on disk")
+        fields = {
+            "person_id": x.get("person_id"),
+            "date": x.get("date"),
+            "title": x.get("title") or Path(item["path"]).stem,
+            "doc_type": x.get("doc_type"),
+            "notes": x.get("notes") or "Imported from Hub health watch folder.",
+        }
+        try:
+            content = Path(item["path"]).read_bytes()
+        except OSError as exc:
+            raise ValueError("Could not read staged file") from exc
+        result = self._store_document(fields, original_name=Path(item["path"]).name, content=content)
+        hub_inbox.remove_item(item["path"])
+        result["removed_from_hub_inbox"] = True
+        self.send_json(result)
 
     def set_document_people(self, did: int, x):
         raw_ids = x.get("person_ids") or []

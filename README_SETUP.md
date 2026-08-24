@@ -258,13 +258,13 @@ Use **Edit** on the proposal to correct its fields or assigned person, then choo
 
 ---
 
-## 11. Developer / packaged EXE option
+## 11. Developer / packaged release options (Windows EXE / Android APK)
 
 The normal installer is already desktop-like because it launches `pythonw.exe` + pywebview without a console.
 
-If you later want to build a redistributable Windows executable from this source tree, run **`BUILD_EXE.cmd`** on Windows. It creates a windowed PyInstaller build under:
-
-`dist\FamilyHealthHub\FamilyHealthHub.exe`
+If you want to build standalone redistributable releases, run **`BUILD_RELEASE.bat`** on Windows. It lets you build:
+- **Windows Standalone Executable (.exe)**: creates a windowed PyInstaller build under `dist\FamilyHealthHub\FamilyHealthHub.exe`.
+- **Android Release APK (.apk)**: packages the release APK with automated SDK and Java environment discovery.
 
 The local data vault remains outside the executable.
 
