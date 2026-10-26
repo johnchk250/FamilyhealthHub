@@ -58,7 +58,8 @@ from lifecycle import (
 )
 from services.actions import record_action_event
 from services.medications import canonical_medication_status, update_medication_status, bulk_update_medication_course
-from services.documents import canonical_exclusively_sourced_by_document
+from services.documents import canonical_exclusively_sourced_by_document, build_upload_destination as _build_upload_destination
+from services.people import create_person as service_create_person, create_relationship as service_create_relationship
 from services.records import find_exact_condition, find_exact_medication
 from services.tests import save_test_fact, transition_test, candidate_tests_for_action, link_action_to_test
 from services.intents import (
@@ -101,8 +102,21 @@ from services import extraction_jobs as persisted_jobs
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("HEALTHHUB_PORT", "8765"))
 
-ensure_dirs()
-init_db.initialize()
+
+def bootstrap(storage_config: storage.StorageConfig | None = None) -> storage.StorageConfig:
+    """Initialize storage explicitly for a server process.
+
+    Tests and maintenance scripts can select an isolated vault with
+    ``FHH_DATA_HOME`` before importing the app, inspect/import helpers without
+    touching disk, and call this function only when database startup is needed.
+    """
+    config = storage_config or storage.current_storage_config()
+    current = storage.current_storage_config()
+    if config != current:
+        raise ValueError("Storage configuration must be selected before importing the application")
+    ensure_dirs(config)
+    init_db.initialize()
+    return config
 
 
 @contextmanager
@@ -171,38 +185,6 @@ def clean_date(value: str | None, field: str = "Date") -> str | None:
     except ValueError as exc:
         raise ValueError(f"{field} must use YYYY-MM-DD") from exc
     return value
-
-
-def _build_upload_destination(
-    medical_root: Path,
-    person_name: str,
-    date_value: str | None,
-    title: str,
-    original_name: str,
-) -> tuple[str, Path]:
-    """Validate upload metadata and choose a destination inside the vault."""
-    safe_date = clean_date(date_value, "Document date") or datetime.now().date().isoformat()
-    root = medical_root.resolve()
-    folder = (root / slug(person_name) / safe_date[:4]).resolve()
-    try:
-        folder.relative_to(root)
-    except ValueError as exc:
-        raise ValueError("Upload destination is outside the medical vault") from exc
-
-    safe_original = Path(original_name).name
-    extension = Path(safe_original).suffix
-    stem = slug(title or Path(safe_original).stem)
-    index = 1
-    while True:
-        suffix = "" if index == 1 else f"_{index}"
-        candidate = (folder / f"{safe_date} - {stem}{suffix}{extension}").resolve()
-        try:
-            candidate.relative_to(root)
-        except ValueError as exc:
-            raise ValueError("Upload destination is outside the medical vault") from exc
-        if not candidate.exists():
-            return safe_date, candidate
-        index += 1
 
 
 def action_event(c: sqlite3.Connection, action_id: int, event_type: str, old: dict, new_status: str, *, reason: str | None = None, evidence: str | None = None, new_due_date: str | None = None, details: dict | None = None, occurred_at: str | None = None) -> None:
@@ -2213,8 +2195,28 @@ class H(BaseHTTPRequestHandler):
         s = get_ai_settings()
         usage = shutil.disk_usage(DATA_HOME)
         text_url = s.get("text_base_url", "http://127.0.0.1:11500/v1")
+        backend = s.get("text_backend") or "openai_compatible"
         is_codex = s.get("text_backend") == CODEX_APP_SERVER_BACKEND or is_codex_app_server(text_url)
         is_cloud = not is_codex and "127.0.0.1" not in text_url and "localhost" not in text_url
+        key_configured = bool(s.get("_api_key_value") or s.get("text_api_key"))
+        keyless_cloud = backend == "opencode"
+        local_server_running = (not is_cloud and not is_codex) and RUNTIMES.server_listening(text_url)
+        local_runtime_available = bool(RUNTIMES.executable()) or local_server_running
+        enabled = bool(s.get("enabled"))
+        credentials_ok = (not is_cloud) or key_configured or keyless_cloud or is_codex
+        ai_ready = enabled and credentials_ok and (is_cloud or is_codex or local_runtime_available)
+        if not enabled:
+            readiness_reason = "AI is disabled. Choose or enable a provider in Settings."
+        elif is_cloud and not credentials_ok:
+            readiness_reason = "The active cloud provider needs a saved API key."
+        elif not is_cloud and not is_codex and not local_runtime_available:
+            readiness_reason = "No local AI runtime is running or available to start."
+        elif is_codex:
+            readiness_reason = "Ready through ChatGPT-managed sign-in."
+        elif is_cloud:
+            readiness_reason = "Cloud provider is configured."
+        else:
+            readiness_reason = "Local provider is ready."
         with db_context() as c:
             meta = one(c.execute("SELECT value FROM app_meta WHERE key='schema_version'")) or {}
         self.send_json({
@@ -2223,15 +2225,20 @@ class H(BaseHTTPRequestHandler):
             "data_home": str(DATA_HOME),
             "db_path": str(DB_PATH),
             "free_gb": round(usage.free / 1024**3, 1),
-            "ai_enabled": bool(s.get("enabled")),
+            "ai_enabled": enabled,
+            "ai_ready": ai_ready,
+            "ai_readiness_reason": readiness_reason,
+            "ai_credentials_configured": key_configured,
+            "ai_credentials_required": bool(is_cloud and not keyless_cloud and not is_codex),
+            "ai_backend": backend,
             "ai_codex": is_codex,
             "ai_cloud": is_cloud,
             "ai_profile": s.get("profile", "compact"),
             "active_provider_name": s.get("active_provider_name") or s.get("profile") or ("Codex · ChatGPT" if is_codex else ("Cloud API" if is_cloud else "Local AI")),
             "text_model": s.get("text_model", ""),
             "llama_cpp_installed": bool(RUNTIMES.executable()),
-            "text_server_running": is_cloud or is_codex or RUNTIMES.server_listening(text_url),
-            "vision_server_running": is_cloud or is_codex or RUNTIMES.server_listening(text_url),
+            "text_server_running": is_cloud or is_codex or local_server_running,
+            "vision_server_running": is_cloud or is_codex or local_server_running,
             "lifecycles": {
                 name: {
                     "states": list(lifecycle.states),
@@ -2515,16 +2522,9 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def add_person(self, x):
-        name = (x.get("name") or "").strip()
-        if not name:
-            raise ValueError("Name is required")
         with db_context() as c:
-            cur = c.execute("INSERT INTO persons(name,relation,is_patient,sex,date_of_birth,approx_age,overview,notes) VALUES(?,?,?,?,?,?,?,?)", (
-                name, x.get("relation") or "Family", 1 if x.get("is_patient", True) not in (False, 0, "0") else 0,
-                x.get("sex") or None, x.get("date_of_birth") or None, x.get("approx_age") or None, x.get("overview") or None, x.get("notes") or None,
-            ))
-            c.commit()
-        self.send_json({"ok": True, "id": cur.lastrowid})
+            person_id = service_create_person(c, x)
+        self.send_json({"ok": True, "id": person_id})
 
     def delete_person(self, pid: int, x: dict | None = None):
         with db_context() as c:
@@ -2581,16 +2581,9 @@ class H(BaseHTTPRequestHandler):
         self.send_json({"ok": True, "deleted": True, "id": pid, "name": p["name"]})
 
     def add_relationship(self, x):
-        a, b = int(x.get("person_a_id")), int(x.get("person_b_id"))
-        if a == b:
-            raise ValueError("A person cannot be related to themselves")
         with db_context() as c:
-            cur = c.execute("INSERT OR REPLACE INTO family_relationships(person_a_id,person_b_id,relationship_type,biological,certainty,notes) VALUES(?,?,?,?,?,?)", (
-                a, b, x.get("relationship_type") or "relative", None if x.get("biological") in (None, "", "unknown") else int(bool(x.get("biological") in (1, True, "1", "true", "yes"))),
-                "user_asserted", x.get("notes") or None,
-            ))
-            c.commit()
-        self.send_json({"ok": True, "id": cur.lastrowid})
+            relationship_id = service_create_relationship(c, x)
+        self.send_json({"ok": True, "id": relationship_id})
 
     def delete_relationship(self, rid: int):
         with db_context() as c:
@@ -3994,6 +3987,7 @@ class H(BaseHTTPRequestHandler):
 
 
 def create_server(port: int | None = None, api_token: str | None = None) -> ThreadingHTTPServer:
+    bootstrap()
     httpd = ThreadingHTTPServer((HOST, PORT if port is None else port), H)
     httpd.api_token = api_token or new_capability()
     return httpd

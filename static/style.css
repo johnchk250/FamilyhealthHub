@@ -1251,3 +1251,50 @@ button.task-source-btn, button.quick-chip, .provider-footer button, .mirror-rev-
 .hub-ignored-row:last-child{border-bottom:0}
 
 .hidden{display:none!important}
+
+/* Workflow clarity: onboarding, intake disclosure, accessible dialogs, AI controls. */
+.onboarding-empty>div{display:grid;justify-items:center;gap:8px;max-width:520px}
+.onboarding-empty b{color:var(--ink);font-size:15px}
+.onboarding-empty button{margin-top:4px}
+.intake-person-field{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end;min-width:0}
+.intake-add-person{margin-bottom:1px}
+.companion-details{border:1px solid #dfe8e4;border-radius:12px;background:#fafcfb;overflow:hidden}
+.companion-details>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;cursor:pointer;list-style:none;color:var(--ink)}
+.companion-details>summary::-webkit-details-marker{display:none}
+.companion-details>summary span:first-child{display:grid;gap:2px;min-width:0}
+.companion-details>summary small{color:var(--muted);font-weight:400}
+.companion-details[open]>summary{border-bottom:1px solid #e4ebe8;background:#f7faf8}
+.companion-details[open]>summary>span:last-child{transform:rotate(45deg)}
+.companion-details .companion-box{border:0;border-radius:0;background:#fff}
+.companion-intro{margin-bottom:10px;line-height:1.5}
+.intake-status-list{display:grid;gap:12px;margin:12px 0 14px}
+.intake-status-list>div{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:10px;align-items:start}
+.intake-status-list p{margin:0;color:var(--muted);font-size:12px;line-height:1.5}
+.modal[role="dialog"]:focus{outline:none}
+.modal[role="dialog"] :focus-visible{outline:2px solid #5c9e89;outline-offset:2px}
+.ai-mobile-controls-bar{display:none}
+.ai-readiness-banner{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:10px 18px;border-bottom:1px solid #eadcae;background:#fff9e9;color:#755912;flex:0 0 auto}
+.ai-readiness-banner>div{display:grid;gap:2px;min-width:0}
+.ai-readiness-banner span{font-size:11px;line-height:1.4}
+.ai-engine-footer .tiny{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.4}
+
+@media(max-width:860px){
+  .ai-layout{display:flex;flex-direction:column;min-height:0;height:100%;overflow:hidden}
+  .ai-mobile-controls-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line);background:#fff;flex:0 0 auto}
+  .ai-mobile-controls-bar .badge{min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .ai-layout .ai-sidebar-card{display:none;position:static;height:auto;max-height:min(46vh,360px);overflow-y:auto;border-right:0;border-bottom:1px solid var(--line);flex:0 0 auto}
+  .ai-layout.controls-open .ai-sidebar-card{display:flex}
+  .ai-conversation{flex:1;min-height:0;height:auto}
+  .ai-session-list,.ai-people-list{max-height:none;overflow:visible}
+}
+
+@media(max-width:720px){
+  body.ai-active .workspace{padding-bottom:0}
+  body.ai-active main.ai-page{height:calc(100dvh - 62px)}
+  .ai-composer{padding-bottom:calc(12px + env(safe-area-inset-bottom))}
+  .ai-readiness-banner{align-items:flex-start;flex-direction:column;padding:9px 12px}
+  .ai-readiness-banner button{width:100%}
+  .intake-person-field{grid-template-columns:1fr}
+  .intake-add-person{width:100%}
+  .intake-status-list>div{grid-template-columns:1fr;gap:5px}
+}

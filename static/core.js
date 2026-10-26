@@ -8,7 +8,7 @@ function actionAttrs(action,args=[],eventName='click'){const encoded=encodeURICo
 function actionArgs(element){try{return JSON.parse(decodeURIComponent(element.dataset.actionArgs||'%5B%5D'))}catch{return[]}}
 
 const ACTION_HANDLERS=Object.freeze({
-  closeModal:()=>closeModal(), closeMore:()=>toggleMore(false), removeModal:el=>el.closest('.modal-backdrop')?.remove(),
+  closeModal:()=>closeModal(), closeMore:()=>toggleMore(false), removeModal:()=>closeModal(),
   closeBackdrop:(el,args,event)=>{if(event.target===el)closeModal()}, fileInput:()=>$('#backupFileInput')?.click(),
   route:(el,args)=>route(...args), person:(el,args)=>person(...args), openDocument:(el,args)=>openDocument(...args),
   deleteDocument:(el,args)=>deleteDocument(...args), setPreferred:(el,args)=>setPreferred(...args), deleteTextSource:(el,args)=>deleteTextSource(...args),
@@ -20,6 +20,7 @@ const ACTION_HANDLERS=Object.freeze({
   deleteAcceptedFact:(el,args)=>deleteAcceptedFact(...args), addDocumentFactModal:(el,args)=>addDocumentFactModal(...args),
   addCompanion:(el,args)=>addCompanion(...args), resetDocumentExtractions:(el,args)=>resetDocumentExtractions(...args),
   manageDocumentPeople:(el,args)=>manageDocumentPeople(...args),
+  openIntakePersonModal:()=>openIntakePersonModal(),
   clearPendingProposals:(el,args)=>clearPendingProposals(...args), pickResult:(el,args)=>pickResult(...args), closeWithResult:(el,args)=>closeWithResult(...args),
   resolveAction:(el,args)=>resolveAction(...args), editTask:(el,args)=>editTask(...args), viewTaskHistory:(el,args)=>viewTaskHistory(...args),
   newTask:(el,args)=>newTask(...args), openMedicationCourseModal:(el,args)=>openMedicationCourseModal(...args),
@@ -30,6 +31,7 @@ const ACTION_HANDLERS=Object.freeze({
   focusAIRevision:()=>focusAIRevision(), copyMessageText:(el,args)=>copyMessageText(el,...args), aiSuggestion:(el,args)=>aiSuggestion(...args),
   copyLastAI:()=>copyLastAI(), downloadDatasetCSV:()=>downloadDatasetCSV(), saveLastAI:(el,args)=>saveLastAI(...args),
   newAIInvestigation:()=>newAIInvestigation(), openAISession:(el,args)=>openAISession(...args), selectAllAI:()=>$$('.ai-person').forEach(c=>c.checked=true),
+  toggleAIControls:el=>toggleAIControls(el),
   makeBackup:el=>makeBackup(el), downloadBackup:(el,args)=>downloadBackup(...args), handleBackupUpload:el=>handleBackupUpload(el),
   backupDropZone:(el,args,event)=>{if(event.type==='click')$('#backupFileInput')?.click();else if(event.type==='dragover'){event.preventDefault();el.style.borderColor='var(--accent)'}else if(event.type==='dragleave')el.style.borderColor='';else if(event.type==='drop')handleBackupDrop(event)},
   backupDragOver:(el,args,event)=>{event.preventDefault();el.style.borderColor='var(--accent)'}, backupDragLeave:el=>{el.style.borderColor=''},

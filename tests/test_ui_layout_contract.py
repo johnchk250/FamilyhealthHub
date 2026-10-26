@@ -2,6 +2,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_JS = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+CORE_JS = (ROOT / "static" / "core.js").read_text(encoding="utf-8")
+DIALOG_JS = (ROOT / "static" / "dialog.js").read_text(encoding="utf-8")
+INTAKE_JS = (ROOT / "static" / "intake.js").read_text(encoding="utf-8")
+AI_WORKSPACE_JS = (ROOT / "static" / "ai_workspace.js").read_text(encoding="utf-8")
 CSS = (ROOT / "static" / "style.css").read_text(encoding="utf-8")
 INDEX = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
 
@@ -37,7 +41,35 @@ def test_inbox_does_not_put_documents_below_a_shared_height_pair():
 
 
 def test_static_cache_token_advances_with_layout_contract():
-    assert INDEX.count('2.3.2-medcourse4') == 3
+    assert INDEX.count('2.3.2-workflow1') == 6
+
+
+def test_dialog_component_owns_accessibility_behavior():
+    assert 'role="dialog"' in DIALOG_JS
+    assert 'aria-modal="true"' in DIALOG_JS
+    assert "event.key==='Escape'" in DIALOG_JS
+    assert "event.key!=='Tab'" in DIALOG_JS
+    assert 'activeDialogRestoreTarget' in DIALOG_JS
+    assert "removeModal:()=>closeModal()" in CORE_JS
+
+
+def test_intake_copy_matches_automatic_persistence_and_local_dates():
+    assert 'Automatically saved' in INTAKE_JS
+    assert 'Needs review' in INTAKE_JS
+    assert 'Reviewed by you' in INTAKE_JS
+    assert 'Add a transcription' in INTAKE_JS
+    assert 'openIntakePersonModal' in INTAKE_JS
+    assert 'value="${localISODate()}"' in APP_JS
+    assert 'new Date().toISOString().slice(0,10)' not in APP_JS
+
+
+def test_ai_workspace_has_readiness_and_collapsible_mobile_controls():
+    assert 'aiReadiness' in AI_WORKSPACE_JS
+    assert 'Missing saved API key' in AI_WORKSPACE_JS
+    assert 'toggleAIControls' in AI_WORKSPACE_JS
+    assert 'ai-mobile-controls-bar' in APP_JS
+    assert 'AI setup is required' in APP_JS
+    assert '.ai-layout.controls-open .ai-sidebar-card' in CSS
 
 
 def test_medication_course_flow_is_first_class_ui_not_generic_editing():

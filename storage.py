@@ -4,6 +4,7 @@ import os
 import platform
 import shutil
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -43,8 +44,32 @@ TEMP = DATA_HOME / "temp"
 STATIC = APP_BASE / "static"
 
 
-def ensure_dirs() -> None:
-    for p in (DATA_HOME, MEDICAL, BACKUPS, EXPORTS, AI_LOGS, TEMP):
+@dataclass(frozen=True)
+class StorageConfig:
+    """Resolved storage paths for one application process.
+
+    Set ``FHH_DATA_HOME`` before importing application modules to select an
+    isolated vault, then pass this object through startup so initialization is
+    explicit rather than an import side effect.
+    """
+
+    data_home: Path
+    db_path: Path
+    medical: Path
+    backups: Path
+    exports: Path
+    ai_logs: Path
+    temp: Path
+    static: Path
+
+
+def current_storage_config() -> StorageConfig:
+    return StorageConfig(DATA_HOME, DB_PATH, MEDICAL, BACKUPS, EXPORTS, AI_LOGS, TEMP, STATIC)
+
+
+def ensure_dirs(config: StorageConfig | None = None) -> None:
+    config = config or current_storage_config()
+    for p in (config.data_home, config.medical, config.backups, config.exports, config.ai_logs, config.temp):
         p.mkdir(parents=True, exist_ok=True)
 
 

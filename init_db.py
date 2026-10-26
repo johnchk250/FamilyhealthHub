@@ -940,6 +940,9 @@ def initialize() -> list[str]:
     # compatible with existing positional indexing while making v4 backfills safe.
     c.row_factory = sqlite3.Row
     try:
+        # Establish WAL once during single-threaded bootstrap so the first
+        # concurrent HTTP requests do not race while changing journal mode.
+        c.execute("PRAGMA journal_mode=WAL")
         c.execute("PRAGMA foreign_keys=ON")
         # First create legacy-compatible base tables where needed, then migrate columns,
         # then execute the complete schema.

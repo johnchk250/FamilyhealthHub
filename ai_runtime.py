@@ -1052,7 +1052,6 @@ class ManagedRuntimeManager:
     """
 
     def __init__(self) -> None:
-        ensure_dirs()
         self._lock = threading.RLock()
         self._procs: dict[str, subprocess.Popen] = {}
 
@@ -1145,6 +1144,7 @@ class ManagedRuntimeManager:
             old = self._procs.get(kind)
             if old and old.poll() is None:
                 return {"ok": True, "managed": True, "already_running": True}
+            ensure_dirs()
             port = self._port_from_url(base_url)
             log_path = AI_LOGS / f"llama_{kind}.log"
             log = open(log_path, "ab", buffering=0)

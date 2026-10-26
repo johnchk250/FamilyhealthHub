@@ -13,7 +13,9 @@ def connect(path: str | Path | None = None, *, timeout: int = 20) -> sqlite3.Con
     try:
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA foreign_keys=ON")
-        c.execute("PRAGMA journal_mode=WAL")
+        mode = c.execute("PRAGMA journal_mode").fetchone()[0]
+        if str(mode).lower() != "wal":
+            c.execute("PRAGMA journal_mode=WAL")
         return c
     except Exception:
         c.close()
