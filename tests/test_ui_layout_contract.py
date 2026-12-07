@@ -1,4 +1,9 @@
 from pathlib import Path
+import json
+import shutil
+import subprocess
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_JS = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
@@ -95,3 +100,80 @@ def test_medication_tab_keeps_current_rows_visible_and_collapses_history():
     assert 'medicationHistoryHTML(historicalMedications)' in APP_JS
     assert '<details class="medication-history-drawer">' in APP_JS
     assert 'completed, discontinued, or historical' in APP_JS
+
+
+def test_modal_backdrop_self_only_contract():
+    assert 'data-action="closeBackdrop" data-action-self' in DIALOG_JS
+    assert "data-action-self" in CORE_JS
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is required to execute frontend dispatchAction")
+def test_modal_backdrop_delegation_does_not_prevent_descendant_submit_or_checkbox_clicks():
+    script = """
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const coreJs = fs.readFileSync(process.argv[1], 'utf8');
+    let closed = 0;
+    const context = {
+      document: { querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {} },
+      closeModal: () => { closed++; },
+      err: (e) => { throw e; },
+      encodeURIComponent,
+      decodeURIComponent,
+      JSON,
+      Object,
+      Promise,
+      RegExp,
+      String,
+    };
+    vm.runInNewContext(coreJs, context);
+
+    const makeEl = (attrs = {}, parent = null) => ({
+      dataset: Object.fromEntries(
+        Object.entries(attrs)
+          .filter(([k]) => k.startsWith('data-'))
+          .map(([k, v]) => [k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase()), v])
+      ),
+      parentElement: parent,
+      hasAttribute: (name) => Object.prototype.hasOwnProperty.call(attrs, name),
+      closest(sel) {
+        if (sel !== '[data-action]') return null;
+        let cur = this;
+        while (cur) {
+          if (cur.dataset && cur.dataset.action) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+    });
+
+    const backdrop = makeEl({ 'data-action': 'closeBackdrop', 'data-action-self': '' });
+    const modal = makeEl({}, backdrop);
+    const submitBtn = makeEl({}, modal);
+    const closeBtn = makeEl({ 'data-action': 'closeModal' }, modal);
+
+    let submitPrevented = false;
+    context.dispatchAction({ type: 'click', target: submitBtn, preventDefault: () => { submitPrevented = true; } });
+
+    let backdropPrevented = false;
+    context.dispatchAction({ type: 'click', target: backdrop, preventDefault: () => { backdropPrevented = true; } });
+
+    let closeBtnPrevented = false;
+    context.dispatchAction({ type: 'click', target: closeBtn, preventDefault: () => { closeBtnPrevented = true; } });
+
+    console.log(JSON.stringify({ submitPrevented, backdropPrevented, closeBtnPrevented, closed }));
+    """
+    proc = subprocess.run(
+        ["node", "-e", script, str(ROOT / "static" / "core.js")],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    result = json.loads(proc.stdout)
+    assert result == {
+        "submitPrevented": False,
+        "backdropPrevented": True,
+        "closeBtnPrevented": True,
+        "closed": 2,
+    }

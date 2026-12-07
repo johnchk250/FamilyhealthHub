@@ -56,6 +56,20 @@ const ACTION_HANDLERS=Object.freeze({
   searchClearFacets:()=>{state.searchDomains=new Set();if(state.currentView==='search')viewSearch(state.searchQuery)},
   searchNav:(el,args)=>{const q=args[0];viewSearch(q)},
 });
-function dispatchAction(event){const element=event.target.closest('[data-action]');if(!element)return;const expected=element.dataset.actionEvent||'click';if(expected!=='*'&&event.type!==expected)return;const handler=ACTION_HANDLERS[element.dataset.action];if(!handler)return;if(['click','submit','drop','dragover'].includes(event.type))event.preventDefault();Promise.resolve(handler(element,actionArgs(element),event)).catch(err)}
+function dispatchAction(event){
+  const target=event.target;
+  if(!target||typeof target.closest!=='function')return;
+  let element=target.closest('[data-action]');
+  while(element&&(element.hasAttribute('data-action-self')||element.dataset.action==='closeBackdrop')&&target!==element){
+    element=element.parentElement?.closest('[data-action]')||null;
+  }
+  if(!element)return;
+  const expected=element.dataset.actionEvent||'click';
+  if(expected!=='*'&&event.type!==expected)return;
+  const handler=ACTION_HANDLERS[element.dataset.action];
+  if(!handler)return;
+  if(['click','submit','drop','dragover'].includes(event.type))event.preventDefault();
+  Promise.resolve(handler(element,actionArgs(element),event)).catch(err)
+}
 function bindDelegatedActions(){for(const type of ['click','change','input','keydown','submit','drop','dragover','dragleave'])document.addEventListener(type,dispatchAction)}
 function safeMarkdownHref(href){const value=String(href||'').trim();return /^(https?:|mailto:)/i.test(value)||/^(#|\/(?!\/)|\.\.?\/)/.test(value)?value:null}
