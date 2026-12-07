@@ -81,10 +81,14 @@ class DatabaseMigrationTests(unittest.TestCase):
                 openrouter = c.execute(
                     "SELECT backend,text_model,text_base_url,is_active FROM ai_providers WHERE backend='openrouter'"
                 ).fetchone()
+                antigravity = c.execute(
+                    "SELECT backend,text_model,text_base_url,is_active FROM ai_providers WHERE backend='antigravity_cli'"
+                ).fetchone()
             finally:
                 c.close()
             self.assertEqual(provider, ('opencode_zen', 'big-pickle', 'https://opencode.ai/zen/v1', 0))
             self.assertEqual(openrouter, ('openrouter', 'openrouter/free', 'https://openrouter.ai/api/v1', 0))
+            self.assertEqual(antigravity, ('antigravity_cli', 'antigravity-default', 'antigravity://cli', 0))
 
     def test_v2_migration_preserves_rows_and_creates_preupgrade_backup(self):
         with tempfile.TemporaryDirectory() as td:
@@ -118,10 +122,14 @@ class DatabaseMigrationTests(unittest.TestCase):
                 openrouter = c.execute(
                     "SELECT backend,text_model FROM ai_providers WHERE backend='openrouter'"
                 ).fetchone()
+                antigravity = c.execute(
+                    "SELECT backend,text_model FROM ai_providers WHERE backend='antigravity_cli'"
+                ).fetchone()
             finally:
                 c.close()
             self.assertEqual(opencode, ('opencode_zen', 'big-pickle'))
             self.assertEqual(openrouter, ('openrouter', 'openrouter/free'))
+            self.assertEqual(antigravity, ('antigravity_cli', 'antigravity-default'))
             backups = list((root / 'backups').glob('pre_schema_v7_*_health.db'))
             self.assertEqual(len(backups), 1)
             self.assertTrue(any('pre-upgrade database backup' in note for note in notes))

@@ -29,6 +29,7 @@ flowchart LR
   AI --> LOCAL["llama.cpp child process"]
   AI --> CLOUD["Optional cloud OpenAI-compatible endpoint"]
   AI --> CODEX["Optional local Codex App Server"]
+  AI --> AGY["Optional local Antigravity CLI (ACP)"]
   SVC --> DB
   SVC --> FS
 ```
@@ -120,7 +121,7 @@ Normal research context shows current clinical state. Mutation context additiona
 
 ### `ai_runtime.py`
 
-Provides the OpenAI-compatible client, the local Codex App Server JSONL bridge, and `ManagedRuntimeManager`. The Codex bridge serializes calls, uses a temporary read-only/no-network work directory, supports text/local-image inputs, refuses interactive agent actions, and deletes its temporary thread. The manager starts only llama.cpp processes owned by the application, binds them to loopback, writes runtime logs under `AI_LOGS`, and can stop or replace text/vision processes to reduce memory use.
+Provides the OpenAI-compatible client, the local Codex App Server JSONL bridge, the local Antigravity CLI (`agy acp`) JSON-RPC bridge, and `ManagedRuntimeManager`. Both CLI bridges serialize calls, use an isolated temporary work directory, support text/image inputs, refuse interactive agent tool/command actions, and close/delete temporary sessions/threads. The manager starts only llama.cpp processes owned by the application, binds them to loopback, writes runtime logs under `AI_LOGS`, and can stop or replace text/vision processes to reduce memory use.
 
 ### `static/`
 

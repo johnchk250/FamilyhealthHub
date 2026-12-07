@@ -31,7 +31,7 @@ function renderNav(){const box=$('#personNav');box.innerHTML=state.people.map(p=
 function bindNav(){$$('#nav button,#sidebarFooter button').forEach(b=>{if(b.dataset.view==='more'){b.onclick=()=>toggleMore();return}b.onclick=()=>route(b.dataset.view,b.dataset.pid)});$$('#moreSheet button').forEach(b=>b.onclick=()=>{toggleMore(false);route(b.dataset.view)})}
 function toggleMore(force){const s=$('#moreSheet');if(!s)return;if(force!=null)s.hidden=!force;else s.hidden=!s.hidden}
 function fillStaticIcons(){$$('#nav [data-ico],#sidebarFooter [data-ico],#moreSheet [data-ico]').forEach(s=>{s.innerHTML=NAV_ICONS[s.dataset.ico]||''})}
-async function refreshStatus(){try{state.status=await api('/api/system/status');const chip=$('#aiChip');if(!chip)return;if(!state.status.ai_ready){chip.className='chip ai-off';chip.textContent='AI · SETUP NEEDED';chip.title=state.status.ai_readiness_reason||''}else if(state.status.ai_codex){chip.className='chip ai-ready';chip.textContent='AI · CODEX READY'}else if(state.status.ai_cloud){chip.className='chip ai-ready';chip.textContent='AI · CLOUD READY'}else if(state.status.text_server_running||state.status.vision_server_running){chip.className='chip ai-ready';chip.textContent='AI LOCAL · READY'}else{chip.className='chip ai-ready';chip.textContent='AI LOCAL · ON DEMAND'}}catch(e){console.error(e)}}
+async function refreshStatus(){try{state.status=await api('/api/system/status');const chip=$('#aiChip');if(!chip)return;if(!state.status.ai_ready){chip.className='chip ai-off';chip.textContent='AI · SETUP NEEDED';chip.title=state.status.ai_readiness_reason||''}else if(state.status.ai_codex){chip.className='chip ai-ready';chip.textContent='AI · CODEX READY'}else if(state.status.ai_antigravity){chip.className='chip ai-ready';chip.textContent='AI · ANTIGRAVITY READY'}else if(state.status.ai_cloud){chip.className='chip ai-ready';chip.textContent='AI · CLOUD READY'}else if(state.status.text_server_running||state.status.vision_server_running){chip.className='chip ai-ready';chip.textContent='AI LOCAL · READY'}else{chip.className='chip ai-ready';chip.textContent='AI LOCAL · ON DEMAND'}}catch(e){console.error(e)}}
 async function refreshPeople(){state.people=await api('/api/persons');renderNav()}
 async function init(){bindDelegatedActions();await Promise.all([refreshPeople(),refreshStatus()]);bindNav();fillStaticIcons();setupSearch();document.addEventListener('keydown',e=>{if(e.key==='Escape')toggleMore(false)});document.addEventListener('visibilitychange',()=>{if(state.currentView!=='home')return;if(document.visibilityState==='visible'){startHomeAutoRefresh();refreshHome(true)}else stopHomeAutoRefresh()});window.addEventListener('focus',()=>{if(state.currentView==='home')refreshHome(true)});route('home')}
 function stopHomeAutoRefresh(){if(state.homeRefreshTimer){clearInterval(state.homeRefreshTimer);state.homeRefreshTimer=null}}
@@ -1438,7 +1438,7 @@ async function openMedicationCourseModal(seedId=null,preferredStatus='completed'
   const syncOutcome=()=>{const v=status.value;reasonWrap.hidden=v==='completed';dateWrap.hidden=v==='on_hold';reasonLabel.textContent=v==='discontinued'?'Why was this course stopped? (optional)':'Why was it placed on hold? (optional)';syncSummary()};
   status.onchange=syncOutcome;syncOutcome();
 
-  form.onsubmit=async e=>{e.preventDefault();const selected=selectedIds();if(!selected.length){syncSummary();return}const btn=form.querySelector('button[type=submit]');try{await busy(btn,async()=>{const fd=Object.fromEntries(new FormData(form).entries());const result=await post('/api/medications/bulk-lifecycle',{medication_ids:selected,status:status.value,event_date:status.value==='on_hold'?null:fd.event_date||null,reason:fd.reason||''});closeModal();toast(`${result.count||selected.length} medication${(result.count||selected.length)===1?'':'s'} updated`);await person(state.currentPerson,'meds')},'Updating course…')}catch(x){err(x)}};
+  form.onsubmit=async e=>{e.preventDefault();const selected=selectedIds();if(!selected.length){syncSummary();return}const btn=form.querySelector('button[type=submit]');try{await busy(btn,async()=>{const fd=Object.fromEntries(new FormData(form).entries());const result=await post('/api/medications/bulk-lifecycle',{medication_ids:selected,status:status.value,event_date:status.value==='on_hold'?null:fd.event_date||null,reason:fd.reason||''});closeModal();const updatedCount=result.count??selected.length;toast(`${updatedCount} medication${updatedCount===1?'':'s'} updated`);await person(pid,'meds')},'Updating course…')}catch(x){err(x)}};
 }
 
 async function setMed(id,status,selectEl=null){
@@ -1633,7 +1633,7 @@ function renderAISessionList(){const box=$('#aiSessionList');if(box)box.innerHTM
 function renderAITurnActions(){const box=$('#aiTurnActions'),d=state.lastAI;if(!box)return;if(!d){box.innerHTML='';return}if(d.output_format==='dataset'&&d.dataset)box.innerHTML=`<div class="toolbar"><button class="secondary smallbtn" data-action="copyLastAI">📋 Copy response</button><button class="secondary smallbtn" data-action="downloadDatasetCSV">Download latest CSV</button><button class="secondary smallbtn" data-action="saveLastAI" data-action-args="%5B%22json%22%5D">Save latest dataset</button></div>`;else box.innerHTML=`<div class="toolbar"><button class="secondary smallbtn" data-action="copyLastAI">📋 Copy response</button><button class="secondary smallbtn" data-action="saveLastAI" data-action-args="%5B%22markdown%22%5D">Save latest response</button></div>`}
 async function aiWorkspace(focusPid=null){await refreshStatus();state.aiSessions=await api('/api/ai/sessions');let current=null;if(state.currentAISession){try{current=await api('/api/ai/session/'+state.currentAISession)}catch(e){state.currentAISession=null}}
 const selected=current?.session?.person_ids||(focusPid!=null?[focusPid]:[]);const readiness=aiReadiness(state.status);$('#main').className='ai-page';$('#main').innerHTML=`<div class="ai-layout"><div class="ai-mobile-controls-bar"><button class="secondary smallbtn" data-action="toggleAIControls" aria-expanded="false" aria-controls="aiControlsDrawer">People & history</button><span class="badge ${readiness.badgeClass}">${esc(readiness.label)}</span></div><aside class="ai-sidebar-card" id="aiControlsDrawer"><div class="ai-sidebar-top"><div class="ai-brand-lockup"><span class="ai-brand-mark" aria-hidden="true">✦</span><div><div class="eyebrow">Ask Health Hub</div><div class="ai-brand-title">Investigations</div><div class="ai-brand-subtitle">A calm, source-grounded workspace</div></div></div><button class="primary smallbtn" data-action="newAIInvestigation">＋ New</button></div><div class="ai-sidebar-section"><div class="ai-sidebar-section-head"><div class="label">Recent investigations</div><span class="ai-count">${(state.aiSessions||[]).length}</span></div><div id="aiSessionList" class="ai-session-list">${aiSessionListHTML()}</div></div><div class="ai-context-card"><div class="ai-context-head"><span class="ai-context-icon">◉</span><div><b>Conversation context</b><small>Choose records to include</small></div></div><div class="ai-context-value">${selected.length?`${selected.length} ${selected.length===1?'person':'people'} selected`:'No people selected yet'}</div><div class="ai-context-note">Only documented vault evidence is retrieved for this investigation.</div></div><div class="ai-sidebar-section ai-people-section"><div class="ai-sidebar-section-head"><div class="label">Include people</div><button class="ghost smallbtn ai-select-all" data-action="selectAllAI">Select all</button></div><div class="ai-people-list">${state.people.map(p=>`<label class="person-check"><input class="ai-person" type="checkbox" value="${p.id}" ${selected.includes(p.id)?'checked':''}> <span><b>${esc(p.name)}</b> <span class="small muted">${esc(p.relation)}</span></span></label>`).join('')}${!selected.length?`<div class="small muted ai-no-people">No one selected.</div>`:''}</div></div><div class="ai-sidebar-section ai-format-section"><label><span class="field-label">Response format</span><select id="aiFormat"><option value="answer">Conversation answer</option><option value="doctor_brief">Clinician review brief</option><option value="dataset">Dataset / table</option><option value="handoff">External AI handoff</option></select></label></div><div class="ai-engine-footer"><span class="badge ${readiness.badgeClass}">${esc(readiness.label)}</span><div class="tiny muted">${esc(readiness.reason)}</div></div></aside><section class="ai-conversation"><div class="ai-conversation-head"><div class="ai-title-wrap"><span class="ai-live-dot" aria-hidden="true"></span><div><h2 id="aiSessionTitle">${esc(current?.session?.title||'New investigation')}</h2><span class="ai-title-meta">Fresh evidence retrieval · recent context</span></div></div><div class="ai-header-badge"><span>⌁</span> Private vault</div></div>${readiness.ready?'':`<div class="ai-readiness-banner"><div><b>AI setup is required</b><span>${esc(readiness.reason)}</span></div><button class="secondary smallbtn" data-action="route" data-action-args="%5B%22settings%22%5D">Open AI settings</button></div>`}<div id="aiThread" class="ai-thread"></div><div id="aiTurnActions" class="ai-turn-actions"></div><div class="ai-composer"><div class="ai-composer-label"><div><b>Ask about your records</b><span>Use plain language. Press Ctrl&nbsp;↵ to send.</span></div><span class="ai-composer-hint">Source references included</span></div><textarea id="aiQuestion" placeholder="Try: What changed in my LDL results after 2018?"></textarea><div class="prompt-footer"><div class="pillrow"><button class="ghost smallbtn" data-action="aiSuggestion" data-action-args="%5B%22Compare%20the%20documented%20cardiovascular%20history%20across%20the%20selected%20people%20and%20identify%20shared%20findings%2C%20age%2Ftiming%20differences%2C%20missing%20evidence%2C%20and%20questions%20worth%20taking%20to%20a%20clinician.%20Do%20not%20diagnose%20or%20claim%20genetic%20inheritance.%22%5D">Family pattern review</button><button class="ghost smallbtn" data-action="aiSuggestion" data-action-args="%5B%22Create%20a%20chronological%20summary%20of%20medication%20changes%20for%20the%20selected%20people%2C%20preserving%20uncertainty%20and%20source%20references.%22%5D">Medication chronology</button><button class="ghost smallbtn" data-action="aiSuggestion" data-action-args="%5B%22Build%20a%20dataset%20of%20the%20relevant%20lab%20results%20over%20time%20for%20the%20selected%20people%2C%20with%20dates%2C%20values%2C%20units%2C%20and%20source%20references.%22%5D">Lab dataset</button></div><button class="primary ai-send-btn" id="askBtn" ${readiness.ready?'':'disabled'} title="${readiness.ready?'Send question':esc(readiness.reason)}"><span>Send</span><span aria-hidden="true">↗</span></button></div></div></section></div>`;renderAIThread(current);renderAITurnActions();$('#askBtn').onclick=e=>submitAI(e.currentTarget);$('#aiQuestion').onkeydown=e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();if(!$('#askBtn').disabled)$('#askBtn').click()}}}
-async function submitAI(btn){const readiness=aiReadiness(state.status);if(!readiness.ready)return err(new Error(readiness.reason));const isCodex=state.status?.ai_codex,isCloud=state.status?.ai_cloud,busyLabel=isCodex?'Generating with Codex…':isCloud?'Generating…':'Working locally…';await busy(btn,async()=>{const q=$('#aiQuestion').value.trim();if(!q)throw new Error('Enter a question');const pids=$$('.ai-person:checked').map(x=>Number(x.value));if(!pids.length)throw new Error('Select at least one person');const selectedFormat=$('#aiFormat').value;const outputFormat=selectedFormat==='answer'?'auto':selectedFormat;toast(isCodex?'Retrieving records & querying Codex…':isCloud?'Retrieving records & querying cloud AI…':'Retrieving records & running local AI…',5000);const d=await post('/api/ai/ask',{session_id:state.currentAISession,person_ids:pids,question:q,output_format:outputFormat});state.currentAISession=d.session_id;state.lastAI={...d,person_ids:pids,question:q};$('#aiQuestion').value='';state.aiSessions=await api('/api/ai/sessions');renderAISessionList();const detail=await api('/api/ai/session/'+d.session_id);renderAIThread(detail);renderAITurnActions()},busyLabel).catch(err)}
+async function submitAI(btn){const readiness=aiReadiness(state.status);if(!readiness.ready)return err(new Error(readiness.reason));const isCodex=state.status?.ai_codex,isAntigravity=state.status?.ai_antigravity,isCloud=state.status?.ai_cloud,busyLabel=isCodex?'Generating with Codex…':isAntigravity?'Generating with Antigravity…':isCloud?'Generating…':'Working locally…';await busy(btn,async()=>{const q=$('#aiQuestion').value.trim();if(!q)throw new Error('Enter a question');const pids=$$('.ai-person:checked').map(x=>Number(x.value));if(!pids.length)throw new Error('Select at least one person');const selectedFormat=$('#aiFormat').value;const outputFormat=selectedFormat==='answer'?'auto':selectedFormat;toast(isCodex?'Retrieving records & querying Codex…':isAntigravity?'Retrieving records & querying Antigravity…':isCloud?'Retrieving records & querying cloud AI…':'Retrieving records & running local AI…',5000);const d=await post('/api/ai/ask',{session_id:state.currentAISession,person_ids:pids,question:q,output_format:outputFormat});state.currentAISession=d.session_id;state.lastAI={...d,person_ids:pids,question:q};$('#aiQuestion').value='';state.aiSessions=await api('/api/ai/sessions');renderAISessionList();const detail=await api('/api/ai/session/'+d.session_id);renderAIThread(detail);renderAITurnActions()},busyLabel).catch(err)}
 function newAIInvestigation(){state.currentAISession=null;state.lastAI=null;aiWorkspace().catch(err)}
 async function openAISession(id){state.currentAISession=Number(id);state.lastAI=null;try{const detail=await api('/api/ai/session/'+id);const selected=detail.session.person_ids||[];$$('.ai-person').forEach(c=>c.checked=selected.includes(Number(c.value)));renderAIThread(detail);renderAISessionList();renderAITurnActions()}catch(e){err(e)}}
 function aiSuggestion(s){$('#aiQuestion').value=s;$('#aiQuestion').focus()}
@@ -1916,7 +1916,7 @@ async function settings(initialTab = null){
         <div class="section-head">
           <div>
             <h2>AI Providers & Models</h2>
-            <p style="margin:0">Add multiple AI endpoints (Gemini, OpenCode, Groq, OpenRouter, Ollama, local models) and switch between them with one click.</p>
+            <p style="margin:0">Add multiple AI endpoints (Gemini, Antigravity CLI, Codex, OpenCode, Groq, OpenRouter, Ollama, local models) and switch between them with one click.</p>
           </div>
           <button class="primary" data-action="addProviderModal">＋ Add AI Provider</button>
         </div>
@@ -1931,8 +1931,8 @@ async function settings(initialTab = null){
                 <div class="provider-head">
                   <div>
                     <h3>${esc(p.name)}</h3>
-                    <span class="badge ${p.backend==='codex_app_server'?'review_ready':p.provider_type==='cloud'?'user_verified':'documented'}">${p.backend==='codex_app_server'?'ChatGPT / Codex':p.provider_type==='cloud'?'Cloud API':'Local Model'}</span>
-                    ${p.backend==='google_gemini'?'<span class="badge user_asserted">Gemini</span>':(['opencode','opencode_zen'].includes(p.backend)?'<span class="badge review_ready">OpenCode · Free</span>':(p.backend==='groq'?'<span class="badge review_ready">Groq ⚡</span>':(p.backend==='openrouter'?'<span class="badge review_ready">OpenRouter · Free</span>':(p.backend==='codex_app_server'?'<span class="badge user_asserted">App Server</span>':''))))}
+                    <span class="badge ${p.backend==='codex_app_server'||p.backend==='antigravity_cli'?'review_ready':p.provider_type==='cloud'?'user_verified':'documented'}">${p.backend==='codex_app_server'?'ChatGPT / Codex':p.backend==='antigravity_cli'?'Antigravity CLI':p.provider_type==='cloud'?'Cloud API':'Local Model'}</span>
+                    ${p.backend==='google_gemini'?'<span class="badge user_asserted">Gemini</span>':(['opencode','opencode_zen'].includes(p.backend)?'<span class="badge review_ready">OpenCode · Free</span>':(p.backend==='groq'?'<span class="badge review_ready">Groq ⚡</span>':(p.backend==='openrouter'?'<span class="badge review_ready">OpenRouter · Free</span>':(p.backend==='codex_app_server'?'<span class="badge user_asserted">App Server</span>':(p.backend==='antigravity_cli'?'<span class="badge user_asserted">ACP</span>':'')))))}
                   </div>
                 </div>
                 <div class="provider-meta">
@@ -1965,8 +1965,8 @@ async function settings(initialTab = null){
         </form>
         <div class="status-grid" style="margin-top:14px">
           <div class="status-tile"><b>Active Provider</b><span>${esc(activeP.name||'None')}</span></div>
-           <div class="status-tile"><b>Mode</b><span>${st.ai_codex?'Codex · ChatGPT':st.ai_cloud?'Cloud API':'Local (llama.cpp)'}</span></div>
-           <div class="status-tile"><b>Server Status</b><span>${st.text_server_running?(st.ai_codex?'Codex App Server':st.ai_cloud?'Cloud Active':'Running'):'Stopped / On Demand'}</span></div>
+           <div class="status-tile"><b>Mode</b><span>${st.ai_codex?'Codex · ChatGPT':st.ai_antigravity?'Antigravity CLI':st.ai_cloud?'Cloud API':'Local (llama.cpp)'}</span></div>
+           <div class="status-tile"><b>Server Status</b><span>${st.text_server_running?(st.ai_codex?'Codex App Server':st.ai_antigravity?'Antigravity ACP':st.ai_cloud?'Cloud Active':'Running'):'Stopped / On Demand'}</span></div>
         </div>
       </div>
     </div>
@@ -2146,7 +2146,7 @@ function bindOpenRouterSelector(selectId='p_openrouter_model', effortId='p_reaso
 
 function addProviderModal(){
   modal('Add AI Provider',`
-         <p style="margin:0 0 10px;font-size:12px;color:var(--muted)">Select a quick template or enter custom OpenAI-compatible API details. Codex uses ChatGPT-managed sign-in.</p>
+         <p style="margin:0 0 10px;font-size:12px;color:var(--muted)">Select a quick template or enter custom OpenAI-compatible API details. Codex and Antigravity CLI use your local CLI sign-in.</p>
         <div class="template-chips">
           <div class="template-chip" data-action="fillProviderTemplate" data-action-args="%5B%22gemini_flash%22%5D">⚡ Google Gemini 3.7 Flash</div>
           <div class="template-chip" data-action="fillProviderTemplate" data-action-args="%5B%22opencode%22%5D">✦ OpenCode Free Models</div>
@@ -2154,14 +2154,15 @@ function addProviderModal(){
           <div class="template-chip" data-action="fillProviderTemplate" data-action-args="%5B%22openrouter%22%5D">🌐 OpenRouter</div>
            <div class="template-chip" data-action="fillProviderTemplate" data-action-args="%5B%22ollama%22%5D">💻 Ollama (Local)</div>
            <div class="template-chip" data-action="fillProviderTemplate" data-action-args="%5B%22codex_app_server%22%5D">✦ Codex (ChatGPT usage)</div>
+           <div class="template-chip" data-action="fillProviderTemplate" data-action-args="%5B%22antigravity_cli%22%5D">✦ Antigravity CLI</div>
         </div>
         <form id="newProviderForm">
           <div class="form-grid">
             <label><span class="field-label">Provider Name</span><input name="name" id="p_name" required placeholder="e.g. Google Gemini 3.7 Flash"></label>
-             <label><span class="field-label">Provider Type</span><select name="provider_type" id="p_type"><option value="cloud">Cloud API</option><option value="local">Local Runtime</option><option value="chatgpt">ChatGPT / Codex</option></select></label>
+             <label><span class="field-label">Provider Type</span><select name="provider_type" id="p_type"><option value="cloud">Cloud API</option><option value="local">Local Runtime</option><option value="chatgpt">ChatGPT / Codex</option><option value="antigravity">Antigravity CLI</option></select></label>
           </div>
           <div class="form-grid">
-            <label id="p_custom_model_row"><span class="field-label">Text Model Name / ID</span><input name="text_model" id="p_text_model" list="codexModelChoices" required placeholder="Select a Codex model or enter an ID"><datalist id="codexModelChoices"><option value="codex-default">Codex default</option></datalist></label>
+            <label id="p_custom_model_row"><span class="field-label">Text Model Name / ID</span><input name="text_model" id="p_text_model" list="cliModelChoices" required placeholder="Select a model or enter an ID"><datalist id="cliModelChoices"><option value="codex-default">Codex default</option></datalist></label>
             <label><span class="field-label">Text Base URL (Endpoint)</span><input name="text_base_url" id="p_text_base_url" required placeholder="e.g. https://generativelanguage.googleapis.com/v1beta/openai/"></label>
           </div>
           <div class="form-grid">
@@ -2171,7 +2172,7 @@ function addProviderModal(){
             <label id="p_openrouter_model_row"><span class="field-label">OpenRouter free model <button type="button" class="ghost smallbtn" data-action="loadOpenRouterModels">↻ Refresh</button></span><select id="p_openrouter_model">${openRouterModelOptions()}</select><span class="small muted">Live catalog; zero-price text models only.</span></label>
           </div>
           <div class="form-grid">
-            <label><span class="field-label">Reasoning level</span><select name="reasoning_effort" id="p_reasoning_effort"><option value="default">Default</option><option value="none">Off / fastest</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+            <label><span class="field-label">Reasoning level</span><select name="reasoning_effort" id="p_reasoning_effort"><option value="default">Default</option><option value="none">Off / fastest</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">Maximum</option></select></label>
           </div>
           <label><span class="field-label">Saved API key</span><select name="api_key_id" id="p_api_key_id">${savedApiKeyOptions()}</select></label>
           <input type="hidden" name="backend" id="p_backend" value="openai_compatible">
@@ -2205,6 +2206,8 @@ function addProviderModal(){
 function fillProviderTemplate(type){
   const name=$('#p_name'),pType=$('#p_type'),tModel=$('#p_text_model'),tUrl=$('#p_text_base_url'),backend=$('#p_backend'),geminiModel=$('#p_gemini_model'),groqModel=$('#p_groq_model'),desc=$('#p_description');
   if(!name)return;
+  const cliList=$('#cliModelChoices');
+  if(cliList && !['codex_app_server','antigravity_cli'].includes(type)) cliList.innerHTML='';
   const geminiRow=$('#p_gemini_model_row');
   if(geminiRow) geminiRow.style.display=type==='gemini_flash'?'':'none';
   const opencodeRow=$('#p_opencode_model_row');
@@ -2269,7 +2272,17 @@ function fillProviderTemplate(type){
     const effort=$('#p_reasoning_effort');
     if(effort) effort.value='low';
     desc.value='Supported Codex App Server bridge using ChatGPT-managed sign-in and rate limits. The app invokes codex app-server locally; install Codex CLI or set FHH_CODEX_COMMAND.';
-    loadCodexModelChoices();
+    loadCodexModelChoices('cliModelChoices');
+  }else if(type==='antigravity_cli'){
+    name.value='Antigravity CLI';
+    pType.value='antigravity';
+    tModel.value='antigravity-default';
+    tUrl.value='antigravity://cli';
+    backend.value='antigravity_cli';
+    const effort=$('#p_reasoning_effort');
+    if(effort) effort.value='low';
+    desc.value='Local Antigravity CLI (agy) over sandboxed ACP with your Google sign-in. Supports text and image inputs.';
+    loadAntigravityModelChoices('cliModelChoices');
   }
 }
 
@@ -2280,10 +2293,10 @@ function editProviderModal(pid){
         <form id="editProviderForm">
           <div class="form-grid">
             <label><span class="field-label">Provider Name</span><input name="name" value="${esc(p.name)}" required></label>
-             <label><span class="field-label">Provider Type</span><select name="provider_type"><option value="cloud" ${p.provider_type==='cloud'?'selected':''}>Cloud API</option><option value="local" ${p.provider_type==='local'?'selected':''}>Local Runtime</option><option value="chatgpt" ${p.provider_type==='chatgpt'?'selected':''}>ChatGPT / Codex</option></select></label>
+             <label><span class="field-label">Provider Type</span><select name="provider_type"><option value="cloud" ${p.provider_type==='cloud'?'selected':''}>Cloud API</option><option value="local" ${p.provider_type==='local'?'selected':''}>Local Runtime</option><option value="chatgpt" ${p.provider_type==='chatgpt'?'selected':''}>ChatGPT / Codex</option><option value="antigravity" ${p.provider_type==='antigravity'?'selected':''}>Antigravity CLI</option></select></label>
           </div>
           <div class="form-grid">
-            <label id="edit_p_custom_model_row"><span class="field-label">Text Model Name / ID</span><input name="text_model" id="edit_p_text_model" list="codexModelChoicesEdit" value="${esc(p.text_model)}" required><datalist id="codexModelChoicesEdit"><option value="codex-default">Codex default</option></datalist></label>
+            <label id="edit_p_custom_model_row"><span class="field-label">Text Model Name / ID</span><input name="text_model" id="edit_p_text_model" list="cliModelChoicesEdit" value="${esc(p.text_model)}" required><datalist id="cliModelChoicesEdit"></datalist></label>
             <label><span class="field-label">Text Base URL (Endpoint)</span><input name="text_base_url" value="${esc(p.text_base_url)}" required></label>
           </div>
           <div class="form-grid">
@@ -2293,7 +2306,7 @@ function editProviderModal(pid){
             <label id="edit_p_openrouter_model_row"><span class="field-label">OpenRouter free model <button type="button" class="ghost smallbtn" data-action="loadOpenRouterModels" data-action-args="%5B%22edit_p_openrouter_model%22%2C%22edit_p_reasoning_effort%22%5D">↻ Refresh</button></span><select id="edit_p_openrouter_model">${openRouterModelOptions(p.text_model)}</select><span class="small muted">Live catalog; zero-price text models only.</span></label>
           </div>
           <div class="form-grid">
-            <label><span class="field-label">Reasoning level</span><select name="reasoning_effort" id="edit_p_reasoning_effort"><option value="default" ${(!p.reasoning_effort||p.reasoning_effort==='default')?'selected':''}>Default</option><option value="none" ${p.reasoning_effort==='none'?'selected':''}>Off / fastest</option><option value="low" ${p.reasoning_effort==='low'?'selected':''}>Low</option><option value="medium" ${p.reasoning_effort==='medium'?'selected':''}>Medium</option><option value="high" ${p.reasoning_effort==='high'?'selected':''}>High</option></select></label>
+            <label><span class="field-label">Reasoning level</span><select name="reasoning_effort" id="edit_p_reasoning_effort"><option value="default" ${(!p.reasoning_effort||p.reasoning_effort==='default')?'selected':''}>Default</option><option value="none" ${p.reasoning_effort==='none'?'selected':''}>Off / fastest</option><option value="low" ${p.reasoning_effort==='low'?'selected':''}>Low</option><option value="medium" ${p.reasoning_effort==='medium'?'selected':''}>Medium</option><option value="high" ${p.reasoning_effort==='high'?'selected':''}>High</option><option value="xhigh" ${p.reasoning_effort==='xhigh'?'selected':''}>Extra high</option><option value="max" ${p.reasoning_effort==='max'?'selected':''}>Maximum</option></select></label>
           </div>
           <label><span class="field-label">Saved API key</span><select name="api_key_id">${savedApiKeyOptions(p.api_key_id||'')}</select></label>
           <input type="hidden" name="backend" value="${esc(p.backend||'openai_compatible')}">
@@ -2314,7 +2327,8 @@ function editProviderModal(pid){
   if(editOpenRouterRow) editOpenRouterRow.style.display=p.backend==='openrouter'?'':'none';
   const editCustomModelRow=$('#edit_p_custom_model_row');
   if(editCustomModelRow) editCustomModelRow.style.display=['google_gemini','opencode','opencode_zen','groq','openrouter'].includes(p.backend)?'none':'';
-  if(p.backend==='codex_app_server') loadCodexModelChoices('codexModelChoicesEdit');
+  if(p.backend==='codex_app_server') loadCodexModelChoices('cliModelChoicesEdit');
+  if(p.backend==='antigravity_cli') loadAntigravityModelChoices('cliModelChoicesEdit');
   if(['opencode','opencode_zen'].includes(p.backend)){
     bindOpenCodeSelector('edit_p_opencode_model','edit_p_text_model');
     loadOpenCodeModels('edit_p_opencode_model',p.text_model);
@@ -2340,11 +2354,18 @@ function editProviderModal(pid){
   };
 }
 
-async function loadCodexModelChoices(listId='codexModelChoices'){
+async function loadCliModelChoices(endpoint, defaultOption, listId){
   const list=document.getElementById(listId);
   if(!list)return;
+  list.innerHTML='';
+  if(defaultOption){
+    const opt=document.createElement('option');
+    opt.value=defaultOption.value;
+    opt.label=defaultOption.label;
+    list.appendChild(opt);
+  }
   try{
-    const data=await api('/api/ai/codex/models');
+    const data=await api(endpoint);
     if(!data.ok)return;
     (data.models||[]).forEach(m=>{
       const option=document.createElement('option');
@@ -2353,7 +2374,15 @@ async function loadCodexModelChoices(listId='codexModelChoices'){
       option.title=m.description||'';
       list.appendChild(option);
     });
-  }catch(e){ console.debug('Codex model catalog unavailable',e); }
+  }catch(e){ console.debug('CLI model catalog unavailable',e); }
+}
+
+function loadCodexModelChoices(listId='cliModelChoices'){
+  return loadCliModelChoices('/api/ai/codex/models',{value:'codex-default',label:'Codex default'},listId);
+}
+
+function loadAntigravityModelChoices(listId='cliModelChoices'){
+  return loadCliModelChoices('/api/ai/antigravity/models',{value:'antigravity-default',label:'Antigravity default'},listId);
 }
 
 async function activateProvider(pid){

@@ -53,7 +53,40 @@ class _FakeAppServer:
         return next(self.reads)
 
 
+class _CatalogFakeAppServer(_FakeAppServer):
+    def __init__(self, workdir, timeout=420):
+        super().__init__(workdir, timeout=timeout)
+        self._model_catalog = None
+
+    def request(self, request_id, method, params=None, timeout=None):
+        if method == "model/list":
+            self.sent.append({"id": request_id, "method": method, "params": params or {}})
+            return {
+                "data": [
+                    {
+                        "id": "gpt-5.6-luna",
+                        "displayName": "GPT-5.6-Luna",
+                        "isDefault": True,
+                        "defaultReasoningEffort": "medium",
+                        "supportedReasoningEfforts": [
+                            {"reasoningEffort": "low"},
+                            {"reasoningEffort": "medium"},
+                            {"reasoningEffort": "high"},
+                        ],
+                    }
+                ],
+                "nextCursor": None,
+            }
+        return super().request(request_id, method, params=params, timeout=timeout)
+
+
 class CodexAppServerTests(unittest.TestCase):
+    def setUp(self):
+        ai_runtime.close_codex_app_server()
+
+    def tearDown(self):
+        ai_runtime.close_codex_app_server()
+
     def test_sentinel_and_default_model(self):
         self.assertTrue(ai_runtime.is_codex_app_server("CODEX://APP-SERVER/"))
         self.assertIsNone(ai_runtime._codex_model_override("codex-default"))
@@ -120,6 +153,63 @@ class CodexAppServerTests(unittest.TestCase):
     def test_command_override_is_preferred(self):
         with patch.dict(os.environ, {"FHH_CODEX_COMMAND": r"C:\Tools\codex.exe"}, clear=False):
             self.assertEqual(ai_runtime._codex_command_argv(), [r"C:\Tools\codex.exe", "app-server"])
+
+    def test_codex_default_resolves_to_catalog_default_model_and_clamps_effort(self):
+        _CatalogFakeAppServer.instances = []
+        with patch.object(ai_runtime, "_CodexAppServerClient", _CatalogFakeAppServer):
+            result = ai_runtime.codex_app_server_result(
+                "codex-default",
+                [{"role": "user", "content": "Reply with exactly READY"}],
+                reasoning_effort="none",
+                max_tokens=40,
+            )
+        self.assertEqual(result["content"], "READY")
+        self.assertEqual(result["model"], "gpt-5.6-luna")
+        sent = _CatalogFakeAppServer.instances[0].sent
+        thread = next(m for m in sent if m.get("method") == "thread/start")
+        turn = next(m for m in sent if m.get("method") == "turn/start")
+        self.assertEqual(thread["params"]["model"], "gpt-5.6-luna")
+        self.assertEqual(turn["params"]["model"], "gpt-5.6-luna")
+        self.assertEqual(turn["params"]["effort"], "low")
+
+    def test_non_strict_json_mode_and_change_plan_schema_omit_invalid_output_schema(self):
+        _CatalogFakeAppServer.instances = []
+        with patch.object(ai_runtime, "_CodexAppServerClient", _CatalogFakeAppServer):
+            ai_runtime.codex_app_server_result(
+                "gpt-5.6-luna",
+                [{"role": "user", "content": "Return JSON"}],
+                json_mode=True,
+                json_schema={
+                    "type": "object",
+                    "properties": {"changes": {"type": "object"}},
+                    "required": ["changes"],
+                    "additionalProperties": False,
+                },
+            )
+        sent = _CatalogFakeAppServer.instances[0].sent
+        turn = next(m for m in sent if m.get("method") == "turn/start")
+        self.assertNotIn("outputSchema", turn["params"])
+        combined_text = "\n".join(item.get("text", "") for item in turn["params"]["input"] if item.get("type") == "text")
+        self.assertIn("Return valid JSON only", combined_text)
+
+    def test_strict_json_schema_is_forwarded_as_output_schema(self):
+        _CatalogFakeAppServer.instances = []
+        strict = {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {"ok": {"type": "boolean"}},
+            "required": ["ok"],
+        }
+        with patch.object(ai_runtime, "_CodexAppServerClient", _CatalogFakeAppServer):
+            ai_runtime.codex_app_server_result(
+                "gpt-5.6-luna",
+                [{"role": "user", "content": "Return JSON"}],
+                json_mode=True,
+                json_schema=strict,
+            )
+        sent = _CatalogFakeAppServer.instances[0].sent
+        turn = next(m for m in sent if m.get("method") == "turn/start")
+        self.assertEqual(turn["params"]["outputSchema"], strict)
 
 
 if __name__ == "__main__":

@@ -25,12 +25,17 @@ from urllib.parse import parse_qs, urlparse
 import init_db
 from ai_runtime import (
     AIError,
+    ANTIGRAVITY_CLI_BACKEND,
+    ANTIGRAVITY_CLI_URL,
     CODEX_APP_SERVER_BACKEND,
     CODEX_APP_SERVER_URL,
     RUNTIMES,
+    close_antigravity_cli,
     close_codex_app_server,
     extract_json_object,
+    is_antigravity_cli,
     is_codex_app_server,
+    list_antigravity_models,
     list_codex_models,
     list_opencode_models,
     list_openrouter_models,
@@ -1367,6 +1372,7 @@ Canonical editable vocabulary:
     try:
         result = openai_chat_result(
             ai["base_url"], ai["model"], messages, api_key=ai.get("api_key"),
+            reasoning_effort=ai.get("reasoning_effort"),
             max_tokens=_change_plan_max_tokens(ai, max_out, 2200),
             temperature=0.0, json_mode=True, json_schema=CHANGE_PLAN_JSON_SCHEMA, timeout=420,
         )
@@ -1397,6 +1403,7 @@ Canonical editable vocabulary:
             })
             retried = openai_chat_result(
                 ai["base_url"], ai["model"], retry_messages, api_key=ai.get("api_key"),
+                reasoning_effort=ai.get("reasoning_effort"),
                 max_tokens=_change_plan_max_tokens(ai, max_out, 2600),
                 temperature=0.0, json_mode=True, json_schema=CHANGE_PLAN_JSON_SCHEMA, timeout=420,
             )["content"]
@@ -1468,6 +1475,7 @@ Canonical editable vocabulary:
             })
             repaired = openai_chat_result(
                 ai["base_url"], ai["model"], repair_messages, api_key=ai.get("api_key"),
+                reasoning_effort=ai.get("reasoning_effort"),
                 max_tokens=_change_plan_max_tokens(ai, max_out, 2200),
                 temperature=0.0, json_mode=True, json_schema=CHANGE_PLAN_JSON_SCHEMA, timeout=420,
             )["content"]
@@ -1888,6 +1896,8 @@ class H(BaseHTTPRequestHandler):
                 return self.list_ai_api_keys()
             if path == "/api/ai/codex/models":
                 return self.send_json(list_codex_models())
+            if path == "/api/ai/antigravity/models":
+                return self.send_json(list_antigravity_models())
             if path == "/api/ai/opencode/models":
                 return self.send_json(list_opencode_models())
             if path == "/api/ai/openrouter/models":
@@ -2197,22 +2207,26 @@ class H(BaseHTTPRequestHandler):
         text_url = s.get("text_base_url", "http://127.0.0.1:11500/v1")
         backend = s.get("text_backend") or "openai_compatible"
         is_codex = s.get("text_backend") == CODEX_APP_SERVER_BACKEND or is_codex_app_server(text_url)
-        is_cloud = not is_codex and "127.0.0.1" not in text_url and "localhost" not in text_url
+        is_antigravity = s.get("text_backend") == ANTIGRAVITY_CLI_BACKEND or is_antigravity_cli(text_url)
+        is_cli_provider = is_codex or is_antigravity
+        is_cloud = not is_cli_provider and "127.0.0.1" not in text_url and "localhost" not in text_url
         key_configured = bool(s.get("_api_key_value") or s.get("text_api_key"))
         keyless_cloud = backend == "opencode"
-        local_server_running = (not is_cloud and not is_codex) and RUNTIMES.server_listening(text_url)
+        local_server_running = (not is_cloud and not is_cli_provider) and RUNTIMES.server_listening(text_url)
         local_runtime_available = bool(RUNTIMES.executable()) or local_server_running
         enabled = bool(s.get("enabled"))
-        credentials_ok = (not is_cloud) or key_configured or keyless_cloud or is_codex
-        ai_ready = enabled and credentials_ok and (is_cloud or is_codex or local_runtime_available)
+        credentials_ok = (not is_cloud) or key_configured or keyless_cloud or is_cli_provider
+        ai_ready = enabled and credentials_ok and (is_cloud or is_cli_provider or local_runtime_available)
         if not enabled:
             readiness_reason = "AI is disabled. Choose or enable a provider in Settings."
         elif is_cloud and not credentials_ok:
             readiness_reason = "The active cloud provider needs a saved API key."
-        elif not is_cloud and not is_codex and not local_runtime_available:
+        elif not is_cloud and not is_cli_provider and not local_runtime_available:
             readiness_reason = "No local AI runtime is running or available to start."
         elif is_codex:
             readiness_reason = "Ready through ChatGPT-managed sign-in."
+        elif is_antigravity:
+            readiness_reason = "Ready through Antigravity CLI sign-in."
         elif is_cloud:
             readiness_reason = "Cloud provider is configured."
         else:
@@ -2229,16 +2243,21 @@ class H(BaseHTTPRequestHandler):
             "ai_ready": ai_ready,
             "ai_readiness_reason": readiness_reason,
             "ai_credentials_configured": key_configured,
-            "ai_credentials_required": bool(is_cloud and not keyless_cloud and not is_codex),
+            "ai_credentials_required": bool(is_cloud and not keyless_cloud and not is_cli_provider),
             "ai_backend": backend,
             "ai_codex": is_codex,
+            "ai_antigravity": is_antigravity,
             "ai_cloud": is_cloud,
             "ai_profile": s.get("profile", "compact"),
-            "active_provider_name": s.get("active_provider_name") or s.get("profile") or ("Codex · ChatGPT" if is_codex else ("Cloud API" if is_cloud else "Local AI")),
+            "active_provider_name": s.get("active_provider_name") or s.get("profile") or (
+                "Codex · ChatGPT" if is_codex else (
+                    "Antigravity CLI" if is_antigravity else ("Cloud API" if is_cloud else "Local AI")
+                )
+            ),
             "text_model": s.get("text_model", ""),
             "llama_cpp_installed": bool(RUNTIMES.executable()),
-            "text_server_running": is_cloud or is_codex or local_server_running,
-            "vision_server_running": is_cloud or is_codex or local_server_running,
+            "text_server_running": is_cloud or is_cli_provider or local_server_running,
+            "vision_server_running": is_cloud or is_cli_provider or local_server_running,
             "lifecycles": {
                 name: {
                     "states": list(lifecycle.states),
@@ -3686,17 +3705,22 @@ class H(BaseHTTPRequestHandler):
         text_base_url = (x.get("text_base_url") or "").strip()
         provider_type = x.get("provider_type") or (
             "chatgpt" if is_codex_app_server(text_base_url)
-            else ("local" if "127.0.0.1" in text_base_url or "localhost" in text_base_url else "cloud")
+            else ("antigravity" if is_antigravity_cli(text_base_url)
+                  else ("local" if "127.0.0.1" in text_base_url or "localhost" in text_base_url else "cloud"))
         )
-        if provider_type == "chatgpt" or is_codex_app_server(text_base_url):
+        requested_backend = x.get("backend")
+        if provider_type == "chatgpt" or is_codex_app_server(text_base_url) or requested_backend == CODEX_APP_SERVER_BACKEND:
             provider_type = "chatgpt"
             text_base_url = CODEX_APP_SERVER_URL
             backend = CODEX_APP_SERVER_BACKEND
+        elif provider_type == "antigravity" or is_antigravity_cli(text_base_url) or requested_backend == ANTIGRAVITY_CLI_BACKEND:
+            provider_type = "antigravity"
+            text_base_url = ANTIGRAVITY_CLI_URL
+            backend = ANTIGRAVITY_CLI_BACKEND
         else:
-            backend = x.get("backend") or ("llamacpp" if provider_type == "local" else "openai_compatible")
+            backend = requested_backend or ("llamacpp" if provider_type == "local" else "openai_compatible")
         if not text_model or not text_base_url:
             raise ValueError("Text model name and base URL are required")
-        default_vision_backend = CODEX_APP_SERVER_BACKEND if backend == CODEX_APP_SERVER_BACKEND else ("llamacpp" if provider_type == "local" else "openai_compatible")
         # Vision follows the same multimodal reasoning model and credential.
         vision_model = text_model
         vision_base_url = text_base_url
@@ -3744,7 +3768,9 @@ class H(BaseHTTPRequestHandler):
             if not p:
                 return self.notfound()
             provider_type = x.get("provider_type") or p["provider_type"]
-            is_codex = provider_type == "chatgpt" or is_codex_app_server(text_base_url) or p["backend"] == CODEX_APP_SERVER_BACKEND
+            requested_backend = x.get("backend")
+            is_codex = provider_type == "chatgpt" or is_codex_app_server(text_base_url) or requested_backend == CODEX_APP_SERVER_BACKEND or p["backend"] == CODEX_APP_SERVER_BACKEND
+            is_antigravity = provider_type == "antigravity" or is_antigravity_cli(text_base_url) or requested_backend == ANTIGRAVITY_CLI_BACKEND or p["backend"] == ANTIGRAVITY_CLI_BACKEND
             if is_codex:
                 provider_type = "chatgpt"
                 text_base_url = CODEX_APP_SERVER_URL
@@ -3752,8 +3778,15 @@ class H(BaseHTTPRequestHandler):
                 vision_model = text_model
                 vision_base_url = text_base_url
                 vision_backend = CODEX_APP_SERVER_BACKEND
+            elif is_antigravity:
+                provider_type = "antigravity"
+                text_base_url = ANTIGRAVITY_CLI_URL
+                backend = ANTIGRAVITY_CLI_BACKEND
+                vision_model = text_model
+                vision_base_url = text_base_url
+                vision_backend = ANTIGRAVITY_CLI_BACKEND
             else:
-                backend = x.get("backend") or p["backend"]
+                backend = requested_backend or p["backend"]
                 vision_model = text_model
                 vision_base_url = text_base_url
                 vision_backend = backend
@@ -4006,6 +4039,7 @@ def run(no_browser: bool = False):
         httpd.server_close()
         RUNTIMES.stop()
         close_codex_app_server()
+        close_antigravity_cli()
     return 0
 
 

@@ -24,7 +24,7 @@ Successful JSON responses generally use HTTP `200`. Validation/JSON errors use `
 
 | Method | Path | Response |
 |---|---|---|
-| GET | `/api/system/status` | App/schema versions, data paths, disk space, AI status (`ai_cloud`, `ai_codex`), lifecycle metadata |
+| GET | `/api/system/status` | App/schema versions, data paths, disk space, AI status (`ai_cloud`, `ai_codex`, `ai_antigravity`), lifecycle metadata |
 | GET | `/api/dashboard` | Counts, people summaries, recent inbox items, open actions |
 | GET | `/api/search?q=<term>` | Typed matches across people, documents/FTS text, conditions, medications, tests, visits, timeline, actions, artifacts, and AI sessions; optional `person_id`, `date_from`, and `date_to` filters |
 
@@ -48,6 +48,8 @@ Successful JSON responses generally use HTTP `200`. Validation/JSON errors use `
 |---|---|---|
 | GET | `/api/ai/settings` | Active AI settings |
 | GET | `/api/ai/providers` | Configured providers ordered by activation |
+| GET | `/api/ai/codex/models` | Local Codex App Server model and effort catalog |
+| GET | `/api/ai/antigravity/models` | Local Antigravity CLI ACP model and effort catalog |
 | GET | `/api/ai/opencode/models` | Live OpenCode Zen free-model catalog |
 | GET | `/api/ai/openrouter/models` | Live OpenRouter zero-price text-model catalog |
 | GET | `/api/ai/runs` | Recent AI runs |
@@ -144,6 +146,8 @@ Supported canonical types are `condition`, `medication`, `test`, `visit`, `timel
 `output_format` is `answer`, `doctor_brief`, `dataset`, or `handoff`. Dataset responses contain parsed JSON under `dataset` and text/source references alongside it.
 
 For the Codex App Server provider, `text_base_url` and (when used) `vision_base_url` are the internal sentinel `codex://app-server`, `backend`/`vision_backend` is `codex_app_server`, and `provider_type` is `chatgpt`. The backend starts `codex app-server` locally; it does not expose that sentinel as a network URL.
+
+For the Antigravity CLI provider, `text_base_url` and (when used) `vision_base_url` are the internal sentinel `antigravity://cli`, `backend`/`vision_backend` is `antigravity_cli`, and `provider_type` is `antigravity`. The backend starts `agy acp` locally in sandboxed mode; it does not expose that sentinel as a network URL.
 
 AI change-plan operations may be `create`, `update`, `resolve`, `reclassify`, `merge`, `link`, `unlink`, `void`, or `restore`. Plans remain inert until accepted. Operations can use same-plan local keys so a later relationship can reference a record created/reclassified earlier in the same transaction. Accepted operations are compiled through domain services, create revision/evidence history, and trigger deterministic person-level reconciliation.
 

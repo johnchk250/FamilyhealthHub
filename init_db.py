@@ -798,101 +798,65 @@ def seed_ai_providers(c: sqlite3.Connection) -> None:
         key_id = ensure_saved_key(legacy_settings[0], "Migrated API key")
         c.execute("UPDATE ai_settings SET api_key_id=? WHERE id=1", (key_id,))
 
-    # Add the supported Codex App Server provider to existing vaults without
+    def ensure_optional_provider(
+        *,
+        name: str,
+        provider_type: str,
+        backend: str,
+        model: str,
+        base_url: str,
+        description: str,
+    ) -> None:
+        exists = c.execute("SELECT 1 FROM ai_providers WHERE backend=? LIMIT 1", (backend,)).fetchone()
+        if exists:
+            return
+        c.execute(
+            """INSERT INTO ai_providers(
+                name, provider_type, backend, text_model, text_base_url, text_api_key, text_managed_ref,
+                vision_model, vision_base_url, vision_api_key, vision_managed_ref, vision_backend,
+                context_tokens, auto_start, is_active, description
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                name, provider_type, backend, model, base_url, None, model,
+                model, base_url, None, model, backend,
+                8192, 0, 0, description,
+            ),
+        )
+
+    # Add optional CLI and free-tier providers to existing vaults without
     # changing the currently active provider or storing a second credential.
-    codex_exists = c.execute(
-        "SELECT 1 FROM ai_providers WHERE backend='codex_app_server' LIMIT 1"
-    ).fetchone()
-    if not codex_exists:
-        c.execute(
-            """INSERT INTO ai_providers(
-                name, provider_type, backend, text_model, text_base_url, text_api_key, text_managed_ref,
-                vision_model, vision_base_url, vision_api_key, vision_managed_ref, vision_backend,
-                context_tokens, auto_start, is_active, description
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                "Codex · ChatGPT usage",
-                "chatgpt",
-                "codex_app_server",
-                "codex-default",
-                "codex://app-server",
-                None,
-                "codex-default",
-                "codex-default",
-                "codex://app-server",
-                None,
-                "codex-default",
-                "codex_app_server",
-                8192,
-                0,
-                0,
-                "Use the installed Codex App Server with ChatGPT-managed sign-in and rate limits. Text and image requests are sent to OpenAI through Codex.",
-            ),
-        )
-
-    # Add the OpenCode Zen free-model provider to existing vaults without
-    # changing the currently active provider or requiring a credential.
-    opencode_exists = c.execute(
-        "SELECT 1 FROM ai_providers WHERE backend='opencode_zen' LIMIT 1"
-    ).fetchone()
-    if not opencode_exists:
-        c.execute(
-            """INSERT INTO ai_providers(
-                name, provider_type, backend, text_model, text_base_url, text_api_key, text_managed_ref,
-                vision_model, vision_base_url, vision_api_key, vision_managed_ref, vision_backend,
-                context_tokens, auto_start, is_active, description
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                "OpenCode · Free Models",
-                "cloud",
-                "opencode_zen",
-                "big-pickle",
-                "https://opencode.ai/zen/v1",
-                None,
-                "big-pickle",
-                "big-pickle",
-                "https://opencode.ai/zen/v1",
-                None,
-                "big-pickle",
-                "opencode_zen",
-                8192,
-                0,
-                0,
-                "OpenCode Zen free chat models through an OpenAI-compatible gateway. Availability and rate limits are controlled by OpenCode.",
-            ),
-        )
-
-    # Add OpenRouter as an inactive selectable provider. A saved key is still
-    # required before activation, so existing users are not switched silently.
-    openrouter_exists = c.execute(
-        "SELECT 1 FROM ai_providers WHERE backend='openrouter' LIMIT 1"
-    ).fetchone()
-    if not openrouter_exists:
-        c.execute(
-            """INSERT INTO ai_providers(
-                name, provider_type, backend, text_model, text_base_url, text_api_key, text_managed_ref,
-                vision_model, vision_base_url, vision_api_key, vision_managed_ref, vision_backend,
-                context_tokens, auto_start, is_active, description
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                "OpenRouter · Free Models",
-                "cloud",
-                "openrouter",
-                "openrouter/free",
-                "https://openrouter.ai/api/v1",
-                None,
-                "openrouter/free",
-                "openrouter/free",
-                "https://openrouter.ai/api/v1",
-                None,
-                "openrouter/free",
-                "openrouter",
-                8192,
-                0,
-                0,
-                "Live OpenRouter free-model catalog through an OpenAI-compatible gateway. Availability and rate limits are controlled by OpenRouter.",
-            ),
-        )
+    ensure_optional_provider(
+        name="Codex · ChatGPT usage",
+        provider_type="chatgpt",
+        backend="codex_app_server",
+        model="codex-default",
+        base_url="codex://app-server",
+        description="Use the installed Codex App Server with ChatGPT-managed sign-in and rate limits. Text and image requests are sent to OpenAI through Codex.",
+    )
+    ensure_optional_provider(
+        name="Antigravity CLI",
+        provider_type="antigravity",
+        backend="antigravity_cli",
+        model="antigravity-default",
+        base_url="antigravity://cli",
+        description="Use the installed Antigravity CLI (agy) over sandboxed ACP with your Google sign-in. Supports text and image inputs.",
+    )
+    ensure_optional_provider(
+        name="OpenCode · Free Models",
+        provider_type="cloud",
+        backend="opencode_zen",
+        model="big-pickle",
+        base_url="https://opencode.ai/zen/v1",
+        description="OpenCode Zen free chat models through an OpenAI-compatible gateway. Availability and rate limits are controlled by OpenCode.",
+    )
+    ensure_optional_provider(
+        name="OpenRouter · Free Models",
+        provider_type="cloud",
+        backend="openrouter",
+        model="openrouter/free",
+        base_url="https://openrouter.ai/api/v1",
+        description="Live OpenRouter free-model catalog through an OpenAI-compatible gateway. Availability and rate limits are controlled by OpenRouter.",
+    )
 
 def _existing_schema_version() -> int:
     if not DB_PATH.exists() or DB_PATH.stat().st_size == 0:

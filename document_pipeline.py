@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable
 from xml.etree import ElementTree as ET
 
-from ai_runtime import AIError, JSON_OBJECT_GBNF, extract_json_object, is_codex_app_server, openai_chat, openai_chat_result
+from ai_runtime import AIError, JSON_OBJECT_GBNF, extract_json_object, is_antigravity_cli, is_codex_app_server, openai_chat, openai_chat_result
 from storage import DB_PATH, MEDICAL, TEMP
 from pipeline.normalizer import (
     normalize_condition_status,
@@ -242,7 +242,7 @@ def vision_transcribe(
         if processed_count > 0:
             # Partial text saved, mark processing incomplete
             partial_text, partial_page_map = compose_page_text(outputs)
-            is_cloud = is_codex_app_server(base_url) or any(x in base_url for x in ("generativelanguage.googleapis.com", "api.groq.com", "openrouter.ai"))
+            is_cloud = is_codex_app_server(base_url) or is_antigravity_cli(base_url) or any(x in base_url for x in ("generativelanguage.googleapis.com", "api.groq.com", "openrouter.ai"))
             origin_kind = "cloud_ai" if is_cloud else "local_ai"
             with db() as c:
                 c.execute(
@@ -260,7 +260,7 @@ def vision_transcribe(
         raise
 
     text, page_map = compose_page_text(outputs)
-    is_cloud = is_codex_app_server(base_url) or any(x in base_url for x in ("generativelanguage.googleapis.com", "api.groq.com", "openrouter.ai"))
+    is_cloud = is_codex_app_server(base_url) or is_antigravity_cli(base_url) or any(x in base_url for x in ("generativelanguage.googleapis.com", "api.groq.com", "openrouter.ai"))
     origin_kind = "cloud_ai" if is_cloud else "local_ai"
     notes_str = f"Transcribed from document images using {model} ({processed_count}/{total_pages} pages)."
     with db() as c:

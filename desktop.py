@@ -9,7 +9,7 @@ import webbrowser
 from contextlib import closing
 
 import init_db
-from ai_runtime import RUNTIMES, close_codex_app_server
+from ai_runtime import RUNTIMES, close_antigravity_cli, close_codex_app_server
 from app import create_server
 from storage import DB_PATH
 
@@ -189,6 +189,7 @@ def main() -> int:
             httpd.server_close()
             RUNTIMES.stop()
             close_codex_app_server()
+            close_antigravity_cli()
         return 0
 
     geometry = usable_window_state(load_window_state(), list(webview.screens))
@@ -220,6 +221,7 @@ def main() -> int:
         finally:
             RUNTIMES.stop()
             close_codex_app_server()
+            close_antigravity_cli()
     return 0
 
 
