@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import gc
+import gzip
 import json
 import os
 import shutil
 import sqlite3
+import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 import core.db
 import init_db
@@ -21,13 +24,14 @@ from services.backup import (
     sha256_file,
 )
 
-MAX_DB_REVISIONS = 3
+MAX_DB_REVISIONS = 2
 # Minimum age (minutes) between consecutive DB revision slots.
 # Auto-syncs that fire within this window still update the active
 # mirror health.db but do NOT consume a revision history slot.
-# This prevents a rapid editing session from burning all 3 slots
+# This prevents a rapid editing session from burning all revision slots
 # in seconds and wiping out older meaningful recovery points.
 MIN_REVISION_AGE_MINUTES = 30
+DEFAULT_INCLUDE_MEDICAL_FILES = False
 
 _AUTO_SYNC_LOCK = threading.Lock()
 _AUTO_SYNC_TIMER: Optional[threading.Timer] = None
@@ -75,10 +79,13 @@ def get_mirror_config() -> dict[str, Any]:
     path = ""
     auto_sync = False
     last_synced = None
+    include_medical_files = DEFAULT_INCLUDE_MEDICAL_FILES
     try:
         with core.db.transaction() as conn:
             rows = conn.execute(
-                "SELECT key, value FROM app_meta WHERE key IN ('cloud_mirror_path', 'cloud_mirror_auto_sync', 'cloud_mirror_last_synced')"
+                "SELECT key, value FROM app_meta WHERE key IN ("
+                "'cloud_mirror_path', 'cloud_mirror_auto_sync', "
+                "'cloud_mirror_last_synced', 'cloud_mirror_include_medical_files')"
             ).fetchall()
             for r in rows:
                 if r["key"] == "cloud_mirror_path":
@@ -87,20 +94,32 @@ def get_mirror_config() -> dict[str, Any]:
                     auto_sync = r["value"] in ("1", "true", "True", True)
                 elif r["key"] == "cloud_mirror_last_synced":
                     last_synced = r["value"]
+                elif r["key"] == "cloud_mirror_include_medical_files":
+                    include_medical_files = r["value"] in ("1", "true", "True", True)
     except Exception:
         pass
     return {
         "path": path,
         "auto_sync": auto_sync,
         "last_synced": last_synced,
+        "include_medical_files": include_medical_files,
     }
 
 
-def set_mirror_config(path: Optional[str] = None, auto_sync: Optional[bool] = None) -> dict[str, Any]:
+def set_mirror_config(
+    path: Optional[str] = None,
+    auto_sync: Optional[bool] = None,
+    include_medical_files: Optional[bool] = None,
+) -> dict[str, Any]:
     """Updates mirror configuration in app_meta and ensures directory is accessible."""
     cfg = get_mirror_config()
     new_path = path if path is not None else cfg["path"]
     new_auto_sync = auto_sync if auto_sync is not None else cfg["auto_sync"]
+    new_include_medical = (
+        bool(include_medical_files)
+        if include_medical_files is not None
+        else cfg["include_medical_files"]
+    )
 
     new_path = str(new_path).strip()
     if new_path:
@@ -123,6 +142,10 @@ def set_mirror_config(path: Optional[str] = None, auto_sync: Optional[bool] = No
             "INSERT INTO app_meta(key, value) VALUES('cloud_mirror_auto_sync', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             ("1" if new_auto_sync else "0",),
         )
+        conn.execute(
+            "INSERT INTO app_meta(key, value) VALUES('cloud_mirror_include_medical_files', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            ("1" if new_include_medical else "0",),
+        )
         conn.commit()
 
     return get_mirror_config()
@@ -141,6 +164,51 @@ def record_last_sync_time():
         pass
 
 
+def _iter_revision_files(rev_dir: Path) -> list[Path]:
+    """Return both compressed (.db.gz) and legacy uncompressed (.db) revision files."""
+    if not rev_dir.exists() or not rev_dir.is_dir():
+        return []
+    files = [
+        p
+        for p in rev_dir.iterdir()
+        if p.is_file()
+        and p.name.startswith("health_")
+        and (p.name.endswith(".db.gz") or p.name.endswith(".db"))
+    ]
+    files.sort(key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+    return files
+
+
+@contextmanager
+def _materialized_db_path(db_or_gz: Path) -> Iterator[Path]:
+    """Yield a readable SQLite file path, decompressing .gz revisions into a temp dir."""
+    if db_or_gz.name.endswith(".gz"):
+        with tempfile.TemporaryDirectory(prefix="fhh_rev_") as td:
+            out_path = Path(td) / "health.db"
+            with gzip.open(db_or_gz, "rb") as src, open(out_path, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            yield out_path
+    else:
+        yield db_or_gz
+
+
+def _write_compressed_revision(src_db: Path, dst_gz: Path) -> None:
+    """Atomically gzip-compress src_db into dst_gz while preserving source mtime."""
+    dst_gz.parent.mkdir(parents=True, exist_ok=True)
+    tmp_gz = dst_gz.with_name(dst_gz.name + ".tmp")
+    if tmp_gz.exists():
+        tmp_gz.unlink(missing_ok=True)
+    try:
+        st = src_db.stat()
+        with open(src_db, "rb") as src, gzip.open(tmp_gz, "wb", compresslevel=6) as dst:
+            shutil.copyfileobj(src, dst)
+        os.utime(tmp_gz, (st.st_atime, st.st_mtime))
+        tmp_gz.replace(dst_gz)
+    except Exception:
+        tmp_gz.unlink(missing_ok=True)
+        raise
+
+
 def list_db_revisions(mirror_dir: Path) -> list[dict[str, Any]]:
     """Lists the retained historical database snapshots in the mirror."""
     rev_dir = mirror_dir / "db_revisions"
@@ -148,28 +216,28 @@ def list_db_revisions(mirror_dir: Path) -> list[dict[str, Any]]:
         return []
 
     revisions = []
-    for f in sorted(rev_dir.glob("health_*.db"), reverse=True):
-        if not f.is_file():
-            continue
+    for f in _iter_revision_files(rev_dir):
         try:
             size_mb = round(f.stat().st_size / (1024 * 1024), 2)
             mtime = datetime.fromtimestamp(f.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
-            # Parse record counts quickly
+            # Parse record counts quickly (supports both .db.gz and legacy .db)
             counts = {}
-            c = sqlite3.connect(str(f))
-            try:
-                c.row_factory = sqlite3.Row
-                for tbl in ("persons", "documents", "medications", "tests", "conditions", "visits"):
-                    try:
-                        row = c.execute(f"SELECT COUNT(*) AS c FROM {tbl}").fetchone()
-                        counts[tbl] = row["c"] if row else 0
-                    except Exception:
-                        counts[tbl] = 0
-            finally:
-                c.close()
+            with _materialized_db_path(f) as db_path:
+                c = sqlite3.connect(str(db_path))
+                try:
+                    c.row_factory = sqlite3.Row
+                    for tbl in ("persons", "documents", "medications", "tests", "conditions", "visits"):
+                        try:
+                            row = c.execute(f"SELECT COUNT(*) AS c FROM {tbl}").fetchone()
+                            counts[tbl] = row["c"] if row else 0
+                        except Exception:
+                            counts[tbl] = 0
+                finally:
+                    c.close()
             revisions.append({
                 "filename": f.name,
                 "size_mb": size_mb,
+                "compressed": f.name.endswith(".gz"),
                 "created_at": mtime,
                 "counts": counts,
             })
@@ -183,7 +251,7 @@ def prune_db_revisions(mirror_dir: Path, keep: int = MAX_DB_REVISIONS):
     rev_dir = mirror_dir / "db_revisions"
     if not rev_dir.exists():
         return
-    files = sorted(rev_dir.glob("health_*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
+    files = _iter_revision_files(rev_dir)
     for old_file in files[keep:]:
         try:
             old_file.unlink(missing_ok=True)
@@ -201,7 +269,7 @@ def _should_rotate_revision(mirror_dir: Path, force: bool = False) -> bool:
       - The newest existing revision is older than MIN_REVISION_AGE_MINUTES
 
     This prevents rapid auto-syncs within a short editing session from
-    burning all 3 revision slots in seconds, which would wipe meaningful
+    burning all revision slots in seconds, which would wipe meaningful
     older recovery points.
     """
     if force:
@@ -209,7 +277,7 @@ def _should_rotate_revision(mirror_dir: Path, force: bool = False) -> bool:
     rev_dir = mirror_dir / "db_revisions"
     if not rev_dir.exists():
         return True
-    existing = sorted(rev_dir.glob("health_*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
+    existing = _iter_revision_files(rev_dir)
     if not existing:
         return True
     newest_mtime = existing[0].stat().st_mtime
@@ -217,14 +285,19 @@ def _should_rotate_revision(mirror_dir: Path, force: bool = False) -> bool:
     return age_minutes >= MIN_REVISION_AGE_MINUTES
 
 
-def sync_mirror(target_path: Optional[str] = None, force: bool = False, app_version: str = APP_VERSION) -> dict[str, Any]:
+def sync_mirror(
+    target_path: Optional[str] = None,
+    force: bool = False,
+    app_version: str = APP_VERSION,
+    include_medical_files: Optional[bool] = None,
+) -> dict[str, Any]:
     """
     Executes an incremental synchronization of the live vault to the configured mirror directory:
     1. Pre-sync SQLite integrity gate on live database.
     2. Anti-wipe negative delta check against existing mirror manifest.
-    3. Rotation of previous mirror DB into db_revisions/ (keeping strictly 3 versions).
+    3. Rotation of previous mirror DB into db_revisions/ as compressed .db.gz (keeping strictly MAX_DB_REVISIONS).
     4. Two-phase atomic SQLite backup to health.db.tmp -> health.db.
-    5. Non-destructive incremental copy of medical files.
+    5. Optional non-destructive incremental copy of medical files (disabled by default in DB-only mode).
     6. Manifest generation and record of sync timestamp.
     """
     global _LAST_SYNC_RESULT
@@ -232,13 +305,19 @@ def sync_mirror(target_path: Optional[str] = None, force: bool = False, app_vers
     chosen_path = target_path or cfg["path"]
     if not chosen_path:
         raise ValueError("No mirror folder path configured. Please specify a mirror directory.")
+    mirror_medical = (
+        bool(include_medical_files)
+        if include_medical_files is not None
+        else cfg["include_medical_files"]
+    )
 
     mirror_dir = Path(chosen_path).resolve()
     mirror_dir.mkdir(parents=True, exist_ok=True)
     rev_dir = mirror_dir / "db_revisions"
     rev_dir.mkdir(parents=True, exist_ok=True)
     mirror_med_dir = mirror_dir / "medical_files"
-    mirror_med_dir.mkdir(parents=True, exist_ok=True)
+    if mirror_medical:
+        mirror_med_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Pre-Sync Integrity Gate on live DB
     if not DB_PATH.exists():
@@ -287,19 +366,19 @@ def sync_mirror(target_path: Optional[str] = None, force: bool = False, app_vers
         except Exception:
             pass
 
-    # 3. 3-Version Database Rotation (age-gated)
+    # 3. Compressed Database Revision Rotation (age-gated)
     # The active mirror health.db is ALWAYS updated (step 4 below).
     # A new revision slot is only consumed if the newest existing revision
     # is older than MIN_REVISION_AGE_MINUTES, so rapid auto-syncs within a
-    # short editing session don't burn all 3 slots in seconds.
+    # short editing session don't burn all slots in seconds.
     active_mirror_db = mirror_dir / "health.db"
     revision_created = False
     if active_mirror_db.exists() and active_mirror_db.stat().st_size > 0:
         if _should_rotate_revision(mirror_dir, force=force):
             now_ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-            rev_target = rev_dir / f"health_{now_ts}.db"
+            rev_target = rev_dir / f"health_{now_ts}.db.gz"
             try:
-                shutil.copy2(active_mirror_db, rev_target)
+                _write_compressed_revision(active_mirror_db, rev_target)
                 revision_created = True
             except Exception:
                 pass
@@ -329,13 +408,13 @@ def sync_mirror(target_path: Optional[str] = None, force: bool = False, app_vers
         shutil.copy2(tmp_db, active_mirror_db)
         tmp_db.unlink(missing_ok=True)
 
-    # 5. Non-Destructive Incremental Medical Files Synchronization
+    # 5. Optional Non-Destructive Incremental Medical Files Synchronization
     files_synced = 0
     files_skipped = 0
     bytes_transferred = 0
     medical_inventory = []
 
-    if MEDICAL.exists():
+    if mirror_medical and MEDICAL.exists():
         for root, _, files in os.walk(str(MEDICAL)):
             for f in files:
                 src_path = Path(root) / f
@@ -370,8 +449,9 @@ def sync_mirror(target_path: Optional[str] = None, force: bool = False, app_vers
     now_iso = datetime.now().isoformat()
 
     manifest = {
-        "format_version": "2.1",
-        "backup_type": "folder_mirror",
+        "format_version": "2.2",
+        "backup_type": "folder_mirror" if mirror_medical else "db_only_mirror",
+        "include_medical_files": mirror_medical,
         "app_version": app_version,
         "created_at": now_iso,
         "database": {
@@ -439,15 +519,15 @@ def inspect_mirror(mirror_path: Optional[str] = None, revision_file: Optional[st
     if not target_db.exists():
         raise FileNotFoundError("Mirrored database file not found in directory.")
 
-    # Check integrity
-    conn = sqlite3.connect(str(target_db))
-    try:
-        chk = conn.execute("PRAGMA integrity_check").fetchone()
-        integrity = chk[0] if chk else "failed"
-    finally:
-        conn.close()
-
-    db_counts = get_table_row_counts(target_db)
+    # Check integrity (supports compressed .db.gz revisions transparently)
+    with _materialized_db_path(target_db) as readable_db:
+        conn = sqlite3.connect(str(readable_db))
+        try:
+            chk = conn.execute("PRAGMA integrity_check").fetchone()
+            integrity = chk[0] if chk else "failed"
+        finally:
+            conn.close()
+        db_counts = get_table_row_counts(readable_db)
     revisions = list_db_revisions(mirror_dir)
     live_summary = get_live_vault_summary()
 
@@ -529,32 +609,33 @@ def restore_from_mirror(
     if not target_db.exists() or target_db.stat().st_size == 0:
         raise FileNotFoundError("Source database in mirror does not exist or is empty.")
 
-    # 1. Pre-validation
-    conn = sqlite3.connect(str(target_db))
-    try:
-        chk = conn.execute("PRAGMA integrity_check").fetchone()
-        if not chk or chk[0].lower() != "ok":
-            raise ValueError(f"Source database integrity check failed: {chk[0] if chk else 'unknown'}")
-    finally:
-        conn.close()
-
-    # 2. Safety Rollback Snapshot
-    safety_snapshot_name = None
-    if create_snapshot and DB_PATH.exists() and DB_PATH.stat().st_size > 0:
-        snap_res = create_zip_backup(label="pre_restore_snapshot", app_version=app_version)
-        safety_snapshot_name = snap_res.get("name")
-
-    # 3. Restore Database via SQLite backup API
-    src_conn = sqlite3.connect(str(target_db))
-    try:
-        dst_conn = sqlite3.connect(str(DB_PATH))
+    # 1. Pre-validation & 2. Safety Rollback Snapshot & 3. Restore Database via SQLite backup API
+    with _materialized_db_path(target_db) as readable_db:
+        conn = sqlite3.connect(str(readable_db))
         try:
-            src_conn.backup(dst_conn)
-            dst_conn.commit()
+            chk = conn.execute("PRAGMA integrity_check").fetchone()
+            if not chk or chk[0].lower() != "ok":
+                raise ValueError(f"Source database integrity check failed: {chk[0] if chk else 'unknown'}")
         finally:
-            dst_conn.close()
-    finally:
-        src_conn.close()
+            conn.close()
+
+        # 2. Safety Rollback Snapshot
+        safety_snapshot_name = None
+        if create_snapshot and DB_PATH.exists() and DB_PATH.stat().st_size > 0:
+            snap_res = create_zip_backup(label="pre_restore_snapshot", app_version=app_version)
+            safety_snapshot_name = snap_res.get("name")
+
+        # 3. Restore Database via SQLite backup API
+        src_conn = sqlite3.connect(str(readable_db))
+        try:
+            dst_conn = sqlite3.connect(str(DB_PATH))
+            try:
+                src_conn.backup(dst_conn)
+                dst_conn.commit()
+            finally:
+                dst_conn.close()
+        finally:
+            src_conn.close()
 
     # 4. Restore Medical Files
     mirror_med_dir = mirror_dir / "medical_files"
@@ -643,6 +724,7 @@ def get_mirror_status() -> dict[str, Any]:
         "writable": is_writable,
         "healthy": healthy,
         "auto_sync": cfg["auto_sync"],
+        "include_medical_files": cfg["include_medical_files"],
         "last_synced": cfg.get("last_synced"),
         "last_sync_at": last_sync_at,
         "last_sync_stats": last_sync_stats,

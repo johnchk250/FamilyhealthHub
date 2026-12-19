@@ -69,15 +69,40 @@ class TestMirrorBackup(unittest.TestCase):
         cfg = services.mirror.set_mirror_config(path=str(self.mirror_dir), auto_sync=True)
         self.assertEqual(cfg["path"], str(self.mirror_dir))
         self.assertTrue(cfg["auto_sync"])
+        self.assertFalse(cfg["include_medical_files"])
 
         st = services.mirror.get_mirror_status()
         self.assertTrue(st["configured"])
         self.assertTrue(st["exists"])
         self.assertTrue(st["writable"])
         self.assertTrue(st["auto_sync"])
+        self.assertFalse(st["include_medical_files"])
+
+    def test_db_only_mirror_skips_medical_files_by_default(self):
+        services.mirror.set_mirror_config(path=str(self.mirror_dir), auto_sync=True)
+
+        with closing(sqlite3.connect(self.db_path)) as c:
+            c.execute("INSERT INTO persons(name, relation, is_patient) VALUES(?, ?, 1)", ("Diana Prince", "Self"))
+            c.commit()
+
+        p1_dir = self.medical_dir / "1"
+        p1_dir.mkdir(parents=True, exist_ok=True)
+        (p1_dir / "report1.pdf").write_bytes(b"%PDF-1.4 report 1 data")
+
+        res = services.mirror.sync_mirror()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["files_synced"], 0)
+        self.assertEqual(res["files_skipped"], 0)
+        self.assertTrue((self.mirror_dir / "health.db").exists())
+        self.assertFalse((self.mirror_dir / "medical_files").exists())
+        manifest = json.loads((self.mirror_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["backup_type"], "db_only_mirror")
+        self.assertFalse(manifest["include_medical_files"])
 
     def test_incremental_sync_and_file_skipping(self):
-        services.mirror.set_mirror_config(path=str(self.mirror_dir), auto_sync=True)
+        services.mirror.set_mirror_config(
+            path=str(self.mirror_dir), auto_sync=True, include_medical_files=True
+        )
 
         # 1. Add sample patient and 2 sample medical files
         with closing(sqlite3.connect(self.db_path)) as c:
@@ -105,8 +130,8 @@ class TestMirrorBackup(unittest.TestCase):
         self.assertEqual(res2["files_synced"], 1)  # Only report3 copied!
         self.assertEqual(res2["files_skipped"], 2)  # report1 and report2 skipped!
 
-    def test_3_version_database_rotation(self):
-        """force=True bypasses the age gate so we can verify the 3-slot cap in tests."""
+    def test_2_version_compressed_database_rotation(self):
+        """force=True bypasses the age gate so we can verify the 2-slot compressed cap in tests."""
         services.mirror.set_mirror_config(path=str(self.mirror_dir), auto_sync=True)
 
         with closing(sqlite3.connect(self.db_path)) as c:
@@ -122,9 +147,12 @@ class TestMirrorBackup(unittest.TestCase):
             services.mirror.sync_mirror(force=True)
 
         revs = services.mirror.list_db_revisions(self.mirror_dir)
-        # Should keep strictly MAX_DB_REVISIONS (3)
-        self.assertLessEqual(len(revs), 3)
-        self.assertEqual(len(revs), 3)
+        # Should keep strictly MAX_DB_REVISIONS (2) compressed .db.gz files
+        self.assertEqual(len(revs), 2)
+        for rev in revs:
+            self.assertTrue(rev["filename"].endswith(".db.gz"))
+            self.assertTrue(rev["compressed"])
+            self.assertEqual(rev["counts"]["persons"], 1)
 
     def test_rapid_autosync_does_not_burn_revision_slots(self):
         """Rapid syncs without force should NOT create more than 1 revision slot."""
@@ -216,7 +244,9 @@ class TestMirrorBackup(unittest.TestCase):
             services.mirror.sync_mirror()
 
     def test_restore_from_latest_mirror(self):
-        services.mirror.set_mirror_config(path=str(self.mirror_dir), auto_sync=True)
+        services.mirror.set_mirror_config(
+            path=str(self.mirror_dir), auto_sync=True, include_medical_files=True
+        )
 
         # 1. Populate and sync
         with closing(sqlite3.connect(self.db_path)) as c:
@@ -262,8 +292,15 @@ class TestMirrorBackup(unittest.TestCase):
         revs = services.mirror.list_db_revisions(self.mirror_dir)
         self.assertGreaterEqual(len(revs), 1)
         oldest_rev = revs[-1]["filename"]
+        self.assertTrue(oldest_rev.endswith(".db.gz"))
 
-        # Restore specifically the historical revision
+        # Inspect compressed revision directly
+        insp = services.mirror.inspect_mirror(revision_file=oldest_rev)
+        self.assertTrue(insp["ok"])
+        self.assertEqual(insp["integrity_check"], "ok")
+        self.assertEqual(insp["backup_summary"]["persons_count"], 1)
+
+        # Restore specifically the historical compressed revision
         rest = services.mirror.restore_from_mirror(revision_file=oldest_rev, create_snapshot=True)
         self.assertTrue(rest["ok"])
 

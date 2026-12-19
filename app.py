@@ -4000,7 +4000,12 @@ class H(BaseHTTPRequestHandler):
     def api_mirror_configure(self, body: dict):
         path = body.get("path")
         auto_sync = body.get("auto_sync")
-        res = service_set_mirror_config(path=path, auto_sync=auto_sync)
+        include_medical_files = body.get("include_medical_files")
+        res = service_set_mirror_config(
+            path=path,
+            auto_sync=auto_sync,
+            include_medical_files=include_medical_files,
+        )
         self.send_json({"ok": True, "config": res})
 
     def api_mirror_sync(self, body: dict):
